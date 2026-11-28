@@ -425,7 +425,11 @@ def _show_assessment(data: dict[str, Any] | None) -> None:
             st.info(f"**{_STATE_LABELS[state]}**")
 
         st.write(assessment.explanation)
+        shown_allergens: set[AllergenId] = set()
         for evidence in assessment.evidence:
+            if evidence.allergen_id in shown_allergens:
+                continue
+            shown_allergens.add(evidence.allergen_id)
             allergen = _ALLERGENS_BY_ID[evidence.allergen_id]
             st.markdown(f"> {evidence.quote}")
             st.caption(
@@ -494,7 +498,21 @@ def _delete_previous_good() -> None:
             st.session_state["history_error"] = str(exc)
             return
     st.session_state["previous_good"] = ""
+    st.session_state["confirm_remove_previous_good"] = False
     st.session_state.pop("history_error", None)
+    st.session_state["history_notice"] = "Removed the saved scan."
+
+
+def _delete_saved_profile() -> None:
+    try:
+        _profile_store().delete(st.session_state["active_user_key"])
+    except ProfileStoreError as exc:
+        st.session_state["profile_delete_notice"] = ("error", str(exc))
+        return
+    st.session_state["profile_widget"] = []
+    st.session_state["profile_consent"] = False
+    st.session_state["confirm_delete_profile"] = False
+    st.session_state["profile_delete_notice"] = ("success", "Saved profile deleted.")
 
 
 def _confirm_allergen_additions() -> None:
@@ -623,6 +641,8 @@ if st.session_state.get("active_user_key") != user_key:
         "scan_status",
         "save_goods_consent",
         "confirm_remove_previous_good",
+        "profile_delete_notice",
+        "history_notice",
         "pending_allergen_additions",
         "profile_update_notice",
     ):
@@ -726,19 +746,18 @@ with st.sidebar:
             confirm_delete = st.checkbox(
                 "I understand this cannot be undone.", key="confirm_delete_profile"
             )
-            if st.button(
-                "Delete my saved profile", key="delete_profile", disabled=not confirm_delete
-            ):
-                try:
-                    assert store is not None
-                    store.delete(user_key)
-                    st.session_state.profile_widget = []
-                    st.session_state.profile_consent = False
-                    st.session_state.confirm_delete_profile = False
-                    st.success("Saved profile deleted.")
-                    st.rerun()
-                except ProfileStoreError as exc:
-                    st.error(str(exc))
+            st.button(
+                "Delete my saved profile",
+                key="delete_profile",
+                disabled=not confirm_delete,
+                on_click=_delete_saved_profile,
+            )
+        if notice := st.session_state.pop("profile_delete_notice", None):
+            level, message = notice
+            if level == "error":
+                st.error(message)
+            else:
+                st.success(message)
 
     st.divider()
     st.subheader("Scan a product")
@@ -944,6 +963,8 @@ with st.sidebar:
     st.divider()
     if st.session_state.get("history_error"):
         st.warning(st.session_state.history_error)
+    if history_notice := st.session_state.pop("history_notice", None):
+        st.success(history_notice)
     if saved_goods:
         st.selectbox(
             "Previously scanned goods",
@@ -968,14 +989,13 @@ with st.sidebar:
         confirm_remove_good = st.checkbox(
             "Confirm removal of the selected scan.", key="confirm_remove_previous_good"
         )
-        if st.button(
+        st.button(
             "Remove selected saved good",
             key="remove_previous_good",
             use_container_width=True,
             disabled=not confirm_remove_good or not st.session_state.get("previous_good"),
-        ):
-            _delete_previous_good()
-            st.rerun()
+            on_click=_delete_previous_good,
+        )
     else:
         st.caption("Previously scanned goods will appear here when saved.")
 

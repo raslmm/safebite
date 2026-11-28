@@ -91,6 +91,26 @@ def _evidence(
     )
 
 
+def _one_evidence_per_allergen(
+    evidence: list[AllergenEvidence],
+) -> list[AllergenEvidence]:
+    """Keep the strongest single example for each allergen in user-facing output."""
+    priority: dict[EvidenceType, int] = {
+        "direct_match": 0,
+        "possible_match": 1,
+        "threshold_unknown": 2,
+        "legal_exception_review": 3,
+        "unresolved_extraction": 4,
+        "below_threshold": 5,
+    }
+    selected: dict[AllergenId, AllergenEvidence] = {}
+    for item in evidence:
+        current = selected.get(item.allergen_id)
+        if current is None or priority[item.evidence_type] < priority[current.evidence_type]:
+            selected[item.allergen_id] = item
+    return list(selected.values())
+
+
 def check_label(profile: AllergenProfile, label: LabelExtraction) -> RiskAssessment:
     """Assess reviewed ingredient text; the model never chooses the risk state.
 
@@ -233,4 +253,8 @@ def check_label(profile: AllergenProfile, label: LabelExtraction) -> RiskAssessm
             "Não foi encontrado um alergénio selecionado no texto legível. Isto não garante que o produto seja seguro.",
         )
 
-    return RiskAssessment(state=state, evidence=evidence, explanation=explanation)
+    return RiskAssessment(
+        state=state,
+        evidence=_one_evidence_per_allergen(evidence),
+        explanation=explanation,
+    )
