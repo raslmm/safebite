@@ -29,6 +29,14 @@ class StoredProfile:
 
 
 @dataclass(frozen=True)
+class StoredAllergyProfile:
+    profile_id: str
+    name: str
+    allergens: AllergenProfile
+    preferred_language: str
+
+
+@dataclass(frozen=True)
 class StoredGood:
     good_id: str
     name: str
@@ -106,6 +114,135 @@ class MongoProfileStore:
             raise ProfileStoreError(
                 "The saved allergy profile is invalid. Delete it and create it again."
             ) from None
+
+    def list_profiles(self, user_key: str) -> list[StoredAllergyProfile]:
+        """Load named profiles, exposing legacy single-profile data as a default profile."""
+        try:
+            document = self._profiles.find_one({"_id": user_key})
+        except PyMongoError:
+            raise ProfileStoreError("Could not load the saved allergy profiles.") from None
+        if document is None:
+            return []
+
+        try:
+            raw_profiles = document.get("profiles")
+            if not isinstance(raw_profiles, list):
+                if "allergens" not in document:
+                    return []
+                return [
+                    StoredAllergyProfile(
+                        profile_id="default",
+                        name="My profile",
+                        allergens=AllergenProfile(
+                            selected_allergens=[
+                                AllergenId(value) for value in document["allergens"]
+                            ]
+                        ),
+                        preferred_language=str(document.get("preferred_language", "en")),
+                    )
+                ]
+
+            profiles: list[StoredAllergyProfile] = []
+            for item in raw_profiles:
+                if not isinstance(item, dict):
+                    raise TypeError("profile entry is not an object")
+                language = str(item.get("preferred_language", "en"))
+                if language not in {"en", "pt"}:
+                    raise ValueError("unsupported preferred language")
+                profiles.append(
+                    StoredAllergyProfile(
+                        profile_id=str(item["profile_id"]),
+                        name=str(item["name"]),
+                        allergens=AllergenProfile(
+                            selected_allergens=[
+                                AllergenId(value) for value in item["allergens"]
+                            ]
+                        ),
+                        preferred_language=language,
+                    )
+                )
+            return profiles
+        except (KeyError, TypeError, ValueError):
+            raise ProfileStoreError(
+                "A saved allergy profile is invalid. Edit or remove it before continuing."
+            ) from None
+
+    def active_profile_id(self, user_key: str) -> str | None:
+        """Return the saved active profile, falling back to the legacy default profile."""
+        try:
+            document = self._profiles.find_one({"_id": user_key})
+        except PyMongoError:
+            raise ProfileStoreError("Could not load the active allergy profile.") from None
+        if document is None:
+            return None
+        active_id = document.get("active_profile_id")
+        profiles = document.get("profiles")
+        if isinstance(profiles, list):
+            profile_ids = [
+                str(item["profile_id"])
+                for item in profiles
+                if isinstance(item, dict) and item.get("profile_id")
+            ]
+            if active_id in profile_ids:
+                return str(active_id)
+            return profile_ids[0] if profile_ids else None
+        return "default" if document.get("allergens") is not None else None
+
+    def save_profiles(
+        self,
+        user_key: str,
+        profiles: list[StoredAllergyProfile],
+        active_profile_id: str | None,
+    ) -> None:
+        """Save a user's named allergy profiles while keeping legacy fields readable."""
+        ids = [profile.profile_id for profile in profiles]
+        names = [profile.name.strip().casefold() for profile in profiles]
+        if len(ids) != len(set(ids)) or any(not value for value in ids):
+            raise ProfileStoreError("Profile identifiers must be unique and non-empty.")
+        if any(not name for name in names) or len(names) != len(set(names)):
+            raise ProfileStoreError("Profile names must be non-empty and unique.")
+        if any(profile.preferred_language not in {"en", "pt"} for profile in profiles):
+            raise ProfileStoreError("Preferred language must be English or Portuguese.")
+        if active_profile_id is not None and active_profile_id not in ids:
+            raise ProfileStoreError("The active profile does not exist.")
+
+        active = next(
+            (profile for profile in profiles if profile.profile_id == active_profile_id), None
+        )
+        now = datetime.now(UTC)
+        try:
+            self._profiles.update_one(
+                {"_id": user_key},
+                {
+                    "$set": {
+                        "profiles": [
+                            {
+                                "profile_id": profile.profile_id,
+                                "name": profile.name.strip(),
+                                "allergens": [
+                                    item.value for item in profile.allergens.selected_allergens
+                                ],
+                                "preferred_language": profile.preferred_language,
+                            }
+                            for profile in profiles
+                        ],
+                        "active_profile_id": active_profile_id,
+                        "allergens": (
+                            [item.value for item in active.allergens.selected_allergens]
+                            if active
+                            else []
+                        ),
+                        "preferred_language": active.preferred_language if active else "en",
+                        "consent_version": CONSENT_VERSION,
+                        "consented_at": now,
+                        "updated_at": now,
+                    },
+                    "$setOnInsert": {"created_at": now},
+                },
+                upsert=True,
+            )
+        except PyMongoError:
+            raise ProfileStoreError("Could not save the allergy profiles.") from None
 
     def save(
         self,
