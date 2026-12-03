@@ -1,0 +1,35 @@
+# SafeBite theme. Colours come from the logo (green #529839, teal #20786a).
+# Never put secrets in this file: it is committed. Secrets live in .streamlit/secrets.toml (git-ignored).
+
+[server]
+# Needed to serve the self-hosted font in static/fonts (no third-party font requests).
+enableStaticServing = true
+
+[theme]
+font = "Inter, sans-serif"
+baseRadius = "0.75rem"
+buttonRadius = "0.6rem"
+showWidgetBorder = true
+
+[[theme.fontFaces]]
+family = "Inter"
+url = "app/static/fonts/inter-latin-wght-normal.woff2"
+weight = "100 900"
+style = "normal"
+
+[theme.light]
+primaryColor = "#20786a"
+backgroundColor = "#fbfdfb"
+secondaryBackgroundColor = "#eef5f1"
+textColor = "#1d2a26"
+borderColor = "#d3e0d9"
+greenColor = "#529839"
+
+[theme.dark]
+# Slate blue-grey, so the green/teal brand colours stand out.
+primaryColor = "#3aa88f"
+backgroundColor = "#131a24"
+secondaryBackgroundColor = "#1a2330"
+textColor = "#e6ecf3"
+borderColor = "#2c3747"
+greenColor = "#6dbb55"

@@ -1,0 +1,631 @@
+"""Authenticated SafeBite screens: account menu, profiles, history, and label chat."""
+
+from __future__ import annotations
+
+import re
+from datetime import UTC, datetime
+from html import escape
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+import streamlit as st
+
+from safebite_agent.agent import ask, basic_reply
+from safebite_agent.allergen_reference import EU_ALLERGEN_CATALOG
+from safebite_agent.profile_intake import explicit_allergy_additions
+from safebite_agent.profile_store import (
+    MongoProfileStore,
+    ProfileStoreError,
+    StoredAllergyProfile,
+    StoredGood,
+)
+from safebite_agent.product_scanner import ProductScanError, extract_label_from_image
+from safebite_agent.schemas import (
+    AllergenId,
+    AllergenProfile,
+    AllergenReference,
+    LabelExtraction,
+    RiskAssessment,
+)
+
+ALLERGENS = {item.allergen_id: item for item in EU_ALLERGEN_CATALOG.allergens}
+_WORDMARK_PATH = Path(__file__).resolve().parent.parent / "assets" / "safebite-wordmark.png"
+
+
+@st.cache_resource(show_spinner=False)
+def _profile_store() -> MongoProfileStore:
+    from safebite_agent.config import MONGODB_DATABASE, MONGODB_URI
+
+    store = MongoProfileStore(MONGODB_URI, MONGODB_DATABASE)
+    store.ping()
+    return store
+
+
+# Scrolls the page to the newest chat message. Fixed text with no user input in it; it runs via
+# st.html(..., unsafe_allow_javascript=True) because Streamlit does not follow new messages itself.
+_SCROLL_TO_BOTTOM = (
+    '<div class="sb-autoscroll"></div><script>setTimeout(() => {'
+    ' const main = document.querySelector(\'[data-testid="stMain"]\');'
+    ' if (main) main.scrollTo({top: main.scrollHeight, behavior: "smooth"}); }, 150)</script>'
+)
+_TYPING_DOTS = (
+    '<div class="sb-typing" role="status" aria-label="SafeBite is checking">'
+    "<span></span><span></span><span></span></div>"
+)
+
+
+_NAV_ITEMS = (
+    ("home", "Label checker", ":material/fact_check:"),
+    ("profile", "Profile overview", ":material/account_circle:"),
+    ("manage_profiles", "Manage profiles", ":material/tune:"),
+    ("history", "Scanning history", ":material/history:"),
+)
+
+
+@st.dialog("Scan a label")
+def _camera_dialog() -> None:
+    st.caption(
+        "Fill the frame with the ingredient list and hold steady so the text is sharp. "
+        "The photo is sent to an AI model to read the label text and is not stored."
+    )
+    generation = st.session_state.get("camera_generation", 0)
+    photo = st.camera_input(
+        "Ingredient list", key=f"camera_photo_{generation}", label_visibility="collapsed"
+    )
+    if photo is not None:
+        st.session_state["pending_scan_image_bytes"] = photo.getvalue()
+        st.rerun()
+
+
+def _account_menu(user_email: str, profile_count: int, auth_method: str, view: str) -> None:
+    """Account dropdown at the top right of every screen: user, page navigation, sign-out."""
+    short = "Guest" if auth_method == "guest" else (user_email.split("@")[0] or "Account")
+    if len(short) > 16:
+        short = short[:15] + "\u2026"
+    # The key includes the page: Streamlit keeps a popover open across reruns while its identity
+    # is unchanged and offers no way to close it from code, so a new key per page makes the menu
+    # start closed after you pick a page.
+    with st.popover(
+        short,
+        icon=":material/account_circle:",
+        key=f"account_menu_{view}",
+    ), st.container(key="account_panel"):
+        initial = escape((user_email[:1] or "G").upper())
+        plural = "" if profile_count == 1 else "s"
+        st.html(
+            f'<div class="sb-user"><div class="sb-avatar">{initial}</div>'
+            f'<div><div class="sb-user__email">{escape(user_email)}</div>'
+            f'<div class="sb-user__meta">{profile_count} profile{plural}</div></div></div>'
+        )
+        for view_key, label, icon in _NAV_ITEMS:
+            if st.button(
+                label,
+                icon=icon,
+                key=f"account_{view_key}",
+                width="stretch",
+                type="secondary" if view_key == view else "tertiary",
+            ):
+                st.session_state["app_view"] = view_key
+                st.rerun()
+        st.divider()
+        signout = "Exit guest session" if auth_method == "guest" else "Sign out"
+        if st.button(
+            signout, icon=":material/logout:", key="account_signout", width="stretch", type="tertiary"
+        ):
+            st.session_state.clear()
+            if auth_method == "google":
+                st.logout()
+                st.stop()
+            st.rerun()
+
+
+def _scan_image_bytes(image_bytes: bytes) -> None:
+    try:
+        scan = extract_label_from_image(image_bytes)
+        en, pt = scan.ingredients_text_en.strip(), scan.ingredients_text_pt.strip()
+        st.session_state["product_name_input"] = scan.product_name
+        st.session_state["product_code_input"] = scan.product_code
+        st.session_state["ingredients_input"] = en or pt
+        st.session_state["contains_input"] = scan.contains_text_en.strip() or scan.contains_text_pt.strip()
+        st.session_state["may_contain_input"] = scan.may_contain_text_en.strip() or scan.may_contain_text_pt.strip()
+        st.session_state["label_language"] = "en" if en else ("pt" if pt else "unsupported")
+        st.session_state["label_review_confirmed"] = False
+        st.session_state["scan_uncertain_fields"] = scan.uncertain_fields
+        st.session_state["active_label_source"] = "photo scan"
+        st.session_state["scan_status"] = "English was selected when available; Portuguese is used only when English was not found. Review the extracted text."
+        st.session_state.pop("label_data", None)
+    except ProductScanError as exc:
+        st.session_state["scan_status"] = str(exc)
+
+
+def render_app(user_key: str, user_email: str, auth_method: str) -> None:
+    store: MongoProfileStore | None = None
+    try:
+        if auth_method == "guest":
+            profiles = list(st.session_state.get("guest_profiles", []))
+            goods = list(st.session_state.get("guest_scanned_goods", []))
+            saved_active_id = None
+        else:
+            store = _profile_store()
+            profiles = store.list_profiles(user_key)
+            goods = store.list_scanned_goods(user_key)
+            saved_active_id = store.active_profile_id(user_key)
+    except ProfileStoreError as exc:
+        st.error(str(exc))
+        st.info("Check docs/LOGIN_AND_MONGODB.md for login and database setup.")
+        st.stop()
+
+    if st.session_state.get("active_user_key") != user_key:
+        for key in (
+            "active_profile_id", "label_data", "product_name_input", "product_code_input",
+            "ingredients_input", "contains_input", "may_contain_input", "label_language",
+            "label_review_confirmed", "scan_uncertain_fields", "scan_status",
+            "active_label_source", "pending_allergen_additions", "messages",
+        ):
+            st.session_state.pop(key, None)
+    st.session_state["active_auth_method"] = auth_method
+    st.session_state["active_user_key"] = user_key
+    st.session_state["_profiles_cache"] = profiles
+    st.session_state["previous_goods_by_id"] = {item.good_id: item for item in goods}
+    profile_ids = {item.profile_id for item in profiles}
+    active_id = st.session_state.get("active_profile_id") or saved_active_id
+    if active_id not in profile_ids:
+        active_id = profiles[0].profile_id if profiles else None
+    st.session_state["active_profile_id"] = active_id
+    active = next((item for item in profiles if item.profile_id == active_id), None)
+    selected = list(active.allergens.selected_allergens) if active else []
+    pending_scan = st.session_state.pop("pending_scan_image_bytes", None)
+    if pending_scan:
+        _scan_image_bytes(pending_scan)
+    pending_chat_text = st.session_state.pop("pending_chat_text", None)
+
+    def persist(updated: list[StoredAllergyProfile], new_active: str | None) -> None:
+        if auth_method == "guest":
+            st.session_state["guest_profiles"] = updated
+        else:
+            assert store is not None
+            store.save_profiles(user_key, updated, new_active)
+        st.session_state["_profiles_cache"] = updated
+        st.session_state["active_profile_id"] = new_active
+
+    view = st.session_state.get("app_view", "home")
+
+    def header(title: str) -> None:
+        # The account menu sits in its own zero-height bar that styles.css pins to the top right,
+        # so it stays in place while the page scrolls.
+        with st.container(key="account_bar"):
+            _account_menu(user_email, len(profiles), auth_method, view)
+        st.title(title)
+
+    @st.dialog("Delete profile?")
+    def confirm_delete_profile(profile_id: str, name: str) -> None:
+        st.write(f"Are you sure you want to delete **{name}**?")
+        st.caption("This can't be undone.")
+        yes, no = st.columns(2)
+        with yes:
+            if st.button(
+                "Yes, delete", key=f"yes_delete_profile_{profile_id}", type="primary", width="stretch"
+            ):
+                remaining = [p for p in profiles if p.profile_id != profile_id]
+                next_active = (
+                    active_id
+                    if active_id != profile_id
+                    else (remaining[0].profile_id if remaining else None)
+                )
+                persist(remaining, next_active)
+                st.session_state.pop("active_profile_picker", None)
+                st.rerun()
+        with no:
+            if st.button("No, keep it", key=f"no_delete_profile_{profile_id}", width="stretch"):
+                st.rerun()
+
+    @st.dialog("Save this profile?")
+    def confirm_create_profile(draft: dict[str, Any]) -> None:
+        destination = "in this guest session" if auth_method == "guest" else "in our database"
+        st.write(f"Are you sure you want to store **{draft['name']}** {destination}?")
+        yes, no = st.columns(2)
+        with yes:
+            if st.button(
+                "Yes, save profile", type="primary", key="yes_create_profile", width="stretch"
+            ):
+                new_profile = StoredAllergyProfile(
+                    uuid4().hex,
+                    draft["name"],
+                    AllergenProfile(selected_allergens=[AllergenId(v) for v in draft["allergens"]]),
+                    draft["language"],
+                )
+                persist([*profiles, new_profile], new_profile.profile_id)
+                st.rerun()
+        with no:
+            if st.button("No, cancel", key="no_create_profile", width="stretch"):
+                st.rerun()
+
+    @st.dialog("Delete saved scan?")
+    def confirm_delete_good(good_id: str, name: str) -> None:
+        st.write(f"Are you sure you want to delete **{name}**?")
+        st.caption("This can't be undone.")
+        yes, no = st.columns(2)
+        with yes:
+            if st.button(
+                "Yes, delete", key=f"yes_history_{good_id}", type="primary", width="stretch"
+            ):
+                if auth_method == "guest":
+                    st.session_state["guest_scanned_goods"] = [
+                        g for g in goods if g.good_id != good_id
+                    ]
+                else:
+                    assert store is not None
+                    store.delete_scanned_good(user_key, good_id)
+                st.rerun()
+        with no:
+            if st.button("No, keep it", key=f"no_history_{good_id}", width="stretch"):
+                st.rerun()
+
+    if view == "profile":
+        header("Your profile")
+        st.caption(user_email)
+        st.metric("Profiles", len(profiles))
+        st.write(f"Active profile: **{active.name if active else 'None'}**")
+        st.write(f"Saved scans: **{len(goods)}**")
+        if st.button("Manage profiles", type="primary"):
+            st.session_state["app_view"] = "manage_profiles"
+            st.rerun()
+        return
+
+    if view == "manage_profiles":
+        header("Manage profiles")
+        st.caption("Create and maintain a separate allergy profile for each person.")
+        for profile in profiles:
+            with st.container(border=True):
+                st.markdown(f"**{profile.name}**" + (" · Active" if profile.profile_id == active_id else ""))
+                with st.form(f"profile_edit_{profile.profile_id}"):
+                    name = st.text_input("Profile name", value=profile.name, key=f"profile_name_{profile.profile_id}")
+                    allergens = st.multiselect(
+                        "Allergens", options=list(ALLERGENS), default=list(profile.allergens.selected_allergens),
+                        format_func=lambda key: f"{ALLERGENS[key].name_en} / {ALLERGENS[key].name_pt}",
+                        key=f"profile_allergens_{profile.profile_id}",
+                    )
+                    language = st.selectbox("Preferred language", ["en", "pt"], index=["en", "pt"].index(profile.preferred_language), format_func=lambda code: "English" if code == "en" else "Português", key=f"profile_language_{profile.profile_id}")
+                    save = st.form_submit_button("Save changes")
+                col_active, col_delete = st.columns(2)
+                with col_active:
+                    if st.button("Use this profile", key=f"use_profile_{profile.profile_id}", disabled=active_id == profile.profile_id):
+                        persist(profiles, profile.profile_id)
+                        st.session_state["app_view"] = "home"
+                        st.rerun()
+                with col_delete:
+                    if st.button("Delete profile", key=f"ask_delete_profile_{profile.profile_id}"):
+                        confirm_delete_profile(profile.profile_id, profile.name)
+                if save:
+                    clean_name = name.strip()
+                    if not clean_name or not allergens:
+                        st.error("Enter a profile name and choose at least one allergen.")
+                    elif any(p.profile_id != profile.profile_id and p.name.casefold() == clean_name.casefold() for p in profiles):
+                        st.error("Profile names must be unique.")
+                    else:
+                        replacement = StoredAllergyProfile(profile.profile_id, clean_name, AllergenProfile(selected_allergens=allergens), language)
+                        persist([replacement if p.profile_id == profile.profile_id else p for p in profiles], active_id)
+                        st.rerun()
+
+        st.subheader("Create a profile")
+        with st.form("new_profile_form"):
+            name = st.text_input("Name", placeholder="e.g. My profile")
+            allergens = st.multiselect("Allergens", options=list(ALLERGENS), format_func=lambda key: f"{ALLERGENS[key].name_en} / {ALLERGENS[key].name_pt}", key="new_profile_allergens")
+            language = st.selectbox("Preferred language", ["en", "pt"], format_func=lambda code: "English" if code == "en" else "Português", key="new_profile_language")
+            create = st.form_submit_button("Create profile")
+        if create:
+            if not name.strip() or not allergens:
+                st.error("Enter a name and choose at least one allergen.")
+            elif any(p.name.casefold() == name.strip().casefold() for p in profiles):
+                st.error("Profile names must be unique.")
+            else:
+                confirm_create_profile(
+                    {
+                        "name": name.strip(),
+                        "allergens": [a.value for a in allergens],
+                        "language": language,
+                    }
+                )
+        return
+
+    if view == "history":
+        header("Scanning history")
+        st.caption("Saved label text only. Uploaded photos are never saved to history.")
+        for good in goods:
+            with st.container(border=True):
+                st.markdown(f"**{good.name}**" + (f" · `{good.product_code}`" if good.product_code else ""))
+                st.caption(f"{good.language.upper()} · {good.saved_at.strftime('%Y-%m-%d %H:%M UTC')}")
+                st.write(good.ingredients_text[:240] + ("…" if len(good.ingredients_text) > 240 else ""))
+                with st.expander("Show full label"):
+                    st.write(good.ingredients_text)
+                    if good.contains_text: st.write("Contains:", good.contains_text)
+                    if good.may_contain_text: st.write("May contain:", good.may_contain_text)
+                if st.button("Use this label", key=f"use_history_{good.good_id}"):
+                    st.session_state["product_name_input"] = good.name
+                    st.session_state["product_code_input"] = good.product_code
+                    st.session_state["ingredients_input"] = good.ingredients_text
+                    st.session_state["contains_input"] = good.contains_text
+                    st.session_state["may_contain_input"] = good.may_contain_text
+                    st.session_state["label_language"] = good.language
+                    st.session_state["label_review_confirmed"] = False
+                    st.session_state["active_label_source"] = "previous scan"
+                    st.session_state["label_data"] = LabelExtraction(
+                        language=good.language,
+                        ingredients_text=good.ingredients_text or None,
+                        contains_text=good.contains_text or None,
+                        may_contain_text=good.may_contain_text or None,
+                        uncertain_fields=[], is_complete=True, human_reviewed=True,
+                    ).model_dump(mode="json")
+                    st.session_state["app_view"] = "home"
+                    st.rerun()
+                if st.button("Delete", key=f"delete_history_{good.good_id}"):
+                    confirm_delete_good(good.good_id, good.name)
+        if not goods: st.info("No saved scans yet.")
+        return
+
+    if not st.session_state.get("messages"):
+        st.session_state["messages"] = [{"role": "assistant", "content": "Choose a profile and add a label, then ask me to check it."}]
+    with st.sidebar:
+        st.image(str(_WORDMARK_PATH), width=220)
+        st.markdown("### Active profile")
+        if profiles:
+            picked = st.selectbox(
+                "Choose a profile", [p.profile_id for p in profiles],
+                index=[p.profile_id for p in profiles].index(active_id),
+                format_func=lambda pid: next(p.name for p in profiles if p.profile_id == pid),
+                key="active_profile_picker",
+            )
+            if picked != active_id:
+                st.session_state["active_profile_id"] = picked
+                if auth_method != "guest":
+                    assert store is not None
+                    store.save_profiles(user_key, profiles, picked)
+                st.rerun()
+            st.caption(", ".join(ALLERGENS[a].name_en for a in selected))
+        else:
+            st.info("No allergy profiles yet.")
+            if st.button("Create a profile", key="sidebar_create_profile"):
+                st.session_state["app_view"] = "manage_profiles"
+                st.rerun()
+
+        st.divider()
+        with st.container(border=True):
+            st.markdown("**Current label**")
+            label = st.session_state.get("label_data")
+            ingredients = (
+                LabelExtraction.model_validate(label).ingredients_text or ""
+                if label else st.session_state.get("ingredients_input", "").strip()
+            )
+            if ingredients:
+                st.caption(f"{st.session_state.get('product_name_input') or 'Scanned product'} · " + ("saved" if label else "awaiting review"))
+                st.write(ingredients[:210] + ("…" if len(ingredients) > 210 else ""))
+                with st.expander("Show full label and edit"):
+                    st.text_input("Product name", key="product_name_input")
+                    st.text_input("Product code", key="product_code_input")
+                    st.selectbox("Label language", ["en", "pt", "unknown", "unsupported"], key="label_language")
+                    st.text_area("Ingredients", key="ingredients_input", height=140)
+                    st.text_input("Contains", key="contains_input")
+                    st.text_input("May contain", key="may_contain_input")
+                    st.checkbox("I reviewed the full package label and checked this text.", key="label_review_confirmed")
+                    if st.button("Save reviewed label", key="sidebar_save_label", type="primary"):
+                        _save_current_label()
+                        st.rerun()
+                if label and st.button("Save to scanning history", key="sidebar_save_good"):
+                    if not st.session_state.get("label_review_confirmed"):
+                        st.warning("Review the label before saving it to history.")
+                    else:
+                        _store_good(auth_method, user_key, store, goods)
+                        st.rerun()
+            else:
+                st.caption("No label saved yet. Scan or attach a photo, or enter the label manually.")
+                if st.session_state.get("scan_status"):
+                    st.info(st.session_state["scan_status"])
+                with st.expander("Enter label manually"):
+                    with st.form("manual_label_form"):
+                        st.text_input("Product name", key="product_name_input")
+                        st.text_input("Product code", key="product_code_input")
+                        st.selectbox("Label language", ["en", "pt", "unknown", "unsupported"], key="label_language")
+                        st.text_area("Ingredients", key="ingredients_input", height=130)
+                        st.text_input("Contains", key="contains_input")
+                        st.text_input("May contain", key="may_contain_input")
+                        st.checkbox("I reviewed the full package label and checked this text.", key="label_review_confirmed")
+                        if st.form_submit_button("Save reviewed label", type="primary"):
+                            _save_current_label()
+                            st.rerun()
+        if st.session_state.get("scan_uncertain_fields"):
+            st.warning("Some extracted text may be unclear. Review and correct it before use.")
+
+    header("Check a food label")
+
+    for message in st.session_state.messages:
+        with st.chat_message(message["role"]):
+            st.markdown(message["content"])
+            _show_assessment(message.get("assessment"))
+    if st.session_state.pop("scroll_chat", False):
+        st.html(_SCROLL_TO_BOTTOM, unsafe_allow_javascript=True)
+    # Chat bar pinned to the bottom of the page: camera button, then the chat input (+ attaches a
+    # photo). The column sizes are overridden in styles.css so the camera column fits its button.
+    with st.bottom, st.container(key="chat_bar"):
+        camera_col, chat_col = st.columns(
+            [1, 20], gap="small", vertical_alignment="center", wrap=False
+        )
+        with camera_col:
+            if st.button(
+                "",
+                icon=":material/photo_camera:",
+                key="camera_open",
+                help="Scan a label with the camera. You can also attach a photo with +.",
+            ):
+                st.session_state["camera_generation"] = (
+                    st.session_state.get("camera_generation", 0) + 1
+                )
+                _camera_dialog()
+        with chat_col:
+            submission = st.chat_input(
+                "Ask SafeBite to check this label",
+                key="safe_chat_input",
+                accept_file=True,
+                file_type=["jpg", "jpeg", "png"],
+                max_upload_size=3,
+            )
+    prompt = pending_chat_text
+    if submission is not None:
+        if hasattr(submission, "files"):
+            attached_files = submission.files
+            prompt = submission.text.strip() or pending_chat_text
+            if attached_files:
+                st.session_state["pending_scan_image_bytes"] = attached_files[0].getvalue()
+                if prompt:
+                    st.session_state["pending_chat_text"] = prompt
+                st.rerun()
+        else:
+            prompt = str(submission).strip() or pending_chat_text
+    if prompt:
+        st.session_state.messages.append({"role": "user", "content": prompt})
+        # Show the question straight away, with typing dots while the agent works.
+        with st.chat_message("user"):
+            st.markdown(prompt)
+        with st.chat_message("assistant"):
+            st.html(_TYPING_DOTS + _SCROLL_TO_BOTTOM, unsafe_allow_javascript=True)
+            pending = explicit_allergy_additions(prompt, selected)
+            assessment_data = None
+            if pending:
+                st.session_state["pending_allergen_additions"] = [item.value for item in pending]
+                response = "I noticed a new allergy. Would you like to add it to the active profile?"
+            elif quick := basic_reply(prompt):
+                response = quick
+            elif not active or not st.session_state.get("label_data"):
+                response = "Choose an allergy profile and save a label first, then I can check it."
+            else:
+                turn = ask(prompt, AllergenProfile(selected_allergens=selected), LabelExtraction.model_validate(st.session_state.label_data))
+                response = turn.answer
+                if turn.assessment: assessment_data = turn.assessment.model_dump(mode="json")
+        st.session_state.messages.append({"role": "assistant", "content": response, "assessment": assessment_data})
+        st.session_state["scroll_chat"] = True
+        st.rerun()
+    if st.session_state.get("pending_allergen_additions"):
+        pending = [AllergenId(value) for value in st.session_state["pending_allergen_additions"]]
+        st.warning("Add " + ", ".join(ALLERGENS[item].name_en for item in pending) + " to the active profile?")
+        yes, no = st.columns(2)
+        with yes:
+            if st.button("Yes, add", type="primary", key="yes_add_allergens"):
+                if active:
+                    merged = list(dict.fromkeys([*selected, *pending]))
+                    replacement = StoredAllergyProfile(active.profile_id, active.name, AllergenProfile(selected_allergens=merged), active.preferred_language)
+                    persist([replacement if p.profile_id == active.profile_id else p for p in profiles], active.profile_id)
+                st.session_state.pop("pending_allergen_additions", None)
+                st.rerun()
+        with no:
+            if st.button("No, keep unchanged", key="no_add_allergens"):
+                st.session_state.pop("pending_allergen_additions", None)
+                st.rerun()
+
+
+def _save_current_label() -> None:
+    if not st.session_state.get("label_review_confirmed"):
+        st.session_state["label_error"] = "Review and confirm the complete package label first."
+        return
+    ingredients = st.session_state.get("ingredients_input", "").strip()
+    if not ingredients:
+        st.session_state["label_error"] = "Enter the full ingredient list before saving."
+        return
+    label = LabelExtraction(
+        language=st.session_state.get("label_language", "unknown"),
+        ingredients_text=ingredients,
+        contains_text=st.session_state.get("contains_input", "").strip() or None,
+        may_contain_text=st.session_state.get("may_contain_input", "").strip() or None,
+        uncertain_fields=[], is_complete=True, human_reviewed=True,
+    )
+    st.session_state["label_data"] = label.model_dump(mode="json")
+    st.session_state.pop("label_error", None)
+
+
+def _store_good(auth_method: str, user_key: str, store: MongoProfileStore | None, goods: list[StoredGood]) -> None:
+    extraction = LabelExtraction.model_validate(st.session_state["label_data"])
+    name = st.session_state.get("product_name_input", "").strip() or "Scanned product"
+    code = st.session_state.get("product_code_input", "").strip()
+    values = dict(name=name, product_code=code, ingredients_text=extraction.ingredients_text or "", contains_text=extraction.contains_text or "", may_contain_text=extraction.may_contain_text or "", language=extraction.language, source=st.session_state.get("active_label_source", "manual entry"))
+    if auth_method == "guest":
+        record = StoredGood(uuid4().hex, saved_at=datetime.now(UTC), **values)
+        st.session_state["guest_scanned_goods"] = [*goods, record]
+    else:
+        assert store is not None
+        store.save_scanned_good(user_key, **values)
+
+
+# Result card -------------------------------------------------------------------------------
+# state -> (title, CSS variant). Titles match the result states in docs/SAFETY.md. The icon for
+# each variant is drawn in styles.css.
+_RESULT_STYLE = {
+    "risk_found": ("Risk found", "risk"),
+    "possible_risk": ("Possible risk", "possible"),
+    "cannot_assess": ("Cannot assess", "cannot"),
+    "no_match_found_in_readable_text": ("No match found in readable text", "none"),
+}
+_EVIDENCE_WHERE = {
+    "ingredients": "in the ingredients",
+    "contains": "in the \u201cContains\u201d statement",
+    "may_contain": "in the \u201cMay contain\u201d statement",
+}
+
+
+def _highlight_quote(quote: str, allergen: AllergenReference) -> str:
+    """Escape a label quote for HTML and mark the reviewed allergen terms inside it.
+
+    Purely visual: the quote and the risk state come from the checker, not from this function.
+    """
+    terms = sorted(
+        {term for term in (*allergen.match_terms_en, *allergen.match_terms_pt) if term},
+        key=len,
+        reverse=True,
+    )
+    if not terms:
+        return escape(quote)
+    pattern = re.compile(
+        r"(?<!\w)(?:" + "|".join(re.escape(term) for term in terms) + r")(?!\w)", re.IGNORECASE
+    )
+    parts: list[str] = []
+    last = 0
+    for match in pattern.finditer(quote):
+        parts.append(escape(quote[last : match.start()]))
+        parts.append(f"<mark>{escape(match.group(0))}</mark>")
+        last = match.end()
+    parts.append(escape(quote[last:]))
+    return "".join(parts)
+
+
+def _show_assessment(data: dict[str, Any] | None) -> None:
+    if data is None:
+        return
+    assessment = RiskAssessment.model_validate(data)
+    title, variant = _RESULT_STYLE.get(assessment.state, _RESULT_STYLE["cannot_assess"])
+    chips: list[str] = []
+    evidence_blocks: list[str] = []
+    seen: set[AllergenId] = set()
+    for evidence in assessment.evidence:
+        if evidence.allergen_id in seen:
+            continue
+        seen.add(evidence.allergen_id)
+        allergen = ALLERGENS[evidence.allergen_id]
+        name = f"{allergen.name_en} / {allergen.name_pt}"
+        where = _EVIDENCE_WHERE.get(evidence.location, evidence.location)
+        kind = evidence.evidence_type.replace("_", " ")
+        chips.append(f'<span class="sb-chip">{escape(name)}</span>')
+        evidence_blocks.append(
+            '<div class="sb-evidence">'
+            f'<blockquote class="sb-quote">{_highlight_quote(evidence.quote, allergen)}</blockquote>'
+            f'<div class="sb-evidence__meta">{escape(name)} \u00b7 {escape(kind)} \u00b7 '
+            f"{escape(where)} \u00b7 Annex II ({escape(evidence.source_version)})</div>"
+            "</div>"
+        )
+    chips_html = f'<div class="sb-result__chips">{"".join(chips)}</div>' if chips else ""
+    st.html(
+        f'<div class="sb-result sb-result--{variant}" role="status">'
+        '<div class="sb-result__head"><span class="sb-result__icon" aria-hidden="true"></span>'
+        f"<span>{escape(title)}</span></div>"
+        f'<p class="sb-result__text">{escape(assessment.explanation)}</p>'
+        f"{chips_html}{''.join(evidence_blocks)}"
+        '<div class="sb-result__foot">Always verify against the printed package.</div>'
+        "</div>"
+    )

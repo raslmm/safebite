@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from safebite_agent import config
 
-MAX_IMAGE_BYTES = 10 * 1024 * 1024
+MAX_IMAGE_BYTES = 3 * 1024 * 1024
 
 
 class ProductScan(BaseModel):
@@ -75,7 +75,7 @@ def extract_label_from_image(image_bytes: bytes) -> ProductScan:
     if not image_bytes:
         raise ProductScanError("The selected image is empty.")
     if len(image_bytes) > MAX_IMAGE_BYTES:
-        raise ProductScanError("The image is larger than 10 MB. Upload a smaller photo.")
+        raise ProductScanError("The image is larger than 3 MB. Upload a smaller photo.")
     mime_type = _validate_image(image_bytes)
     if not config.GOOGLE_API_KEY:
         raise ProductScanError("Photo scanning needs GOOGLE_API_KEY in app settings.")
