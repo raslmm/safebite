@@ -26,9 +26,10 @@ borderColor = "#d3e0d9"
 greenColor = "#529839"
 
 [theme.dark]
+# Slate blue-grey, so the green/teal brand colours stand out.
 primaryColor = "#3aa88f"
-backgroundColor = "#0f1816"
-secondaryBackgroundColor = "#17241f"
-textColor = "#e8f1ed"
-borderColor = "#2a3b35"
+backgroundColor = "#131a24"
+secondaryBackgroundColor = "#1a2330"
+textColor = "#e6ecf3"
+borderColor = "#2c3747"
 greenColor = "#6dbb55"

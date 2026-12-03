@@ -14,12 +14,28 @@
   --sb-teal: #20786a;
   --sb-risk: #d0394e;
   --sb-warn: #d9901a;
-  --sb-info: #4a78b8;
-  /* "no match found": calm, deliberately not green */
-  --sb-muted: #738394;
-  /* "cannot assess" */
+  --sb-info: #4a78b8;   /* "no match found": calm, deliberately not green */
+  --sb-muted: #738394;  /* "cannot assess" */
   --sb-radius: 14px;
   --sb-line: color-mix(in srgb, currentColor 14%, transparent);
+  /* Copies of backgroundColor / secondaryBackgroundColor in .streamlit/config.toml (Streamlit
+   * does not expose them as CSS variables). Keep them in sync if the theme changes. */
+  --sb-page: light-dark(#fbfdfb, #131a24);
+  --sb-surface: light-dark(#eef5f1, #1a2330);
+
+  /* Background glows. light-dark() follows the theme that is actually active (Streamlit sets
+   * color-scheme on the app), so these switch with the theme, not just the OS setting.
+   * Dark: the slate-blue page with a blue glow top-left and a green glow bottom-right.
+   * Light: no glow on app pages; the sign-in pages use the brand green/teal (see below). */
+  --sb-glow-a: light-dark(transparent, rgba(56, 121, 248, 0.16));
+  --sb-glow-b: light-dark(transparent, rgba(45, 170, 115, 0.12));
+}
+
+[data-testid="stApp"] {
+  background-image:
+    radial-gradient(circle at 12% 18%, var(--sb-glow-a), transparent 24rem),
+    radial-gradient(circle at 88% 84%, var(--sb-glow-b), transparent 26rem);
+  background-attachment: fixed;
 }
 
 /* The element that carries this stylesheet should not take up space. */
@@ -34,12 +50,20 @@
   padding-top: 4rem;
   padding-bottom: 2rem;
 }
-
+/* Let the page glow show through the top bar. */
+[data-testid="stHeader"],
+[data-testid="stBottom"] {
+  background: transparent;
+}
+/* The strip behind the chat bar fades into the page colour, so messages scrolling underneath
+ * disappear smoothly instead of showing through the bar. */
+[data-testid="stBottom"] > div {
+  background: linear-gradient(to bottom, transparent, var(--sb-page) 1.6rem);
+}
 [data-testid="stHeading"] h1 {
   padding-top: 0;
   letter-spacing: -0.02em;
 }
-
 [data-testid="stSidebar"] [data-testid="stImage"] {
   margin-bottom: 0.25rem;
 }
@@ -49,47 +73,59 @@
   background: var(--sb-teal);
   color: #fff;
 }
-
 /* Neutral user avatar: Streamlit's default is red, which competes with the "risk" colour. */
 [data-testid="stChatMessageAvatarUser"] {
   background: var(--sb-muted);
   color: #fff;
 }
 
-/* ---------- Account menu (st.popover in the page header) ---------- */
-/* The account column shrinks to its content so the page title gets the remaining width. */
-[data-testid="stColumn"]:has([class*="st-key-account_menu"]) {
-  flex: 0 0 auto !important;
-  width: auto !important;
-  min-width: 0 !important;
+/* ---------- Account menu (st.popover at the top right of every page) ---------- */
+/* A zero-height bar that sticks to the top of the scrolling page, with the account button at its
+ * right edge, so the button stays put however long the chat gets. The page title follows it. */
+[data-testid="stLayoutWrapper"]:has(> .st-key-account_bar) {
+  position: sticky;
+  top: 4.25rem;
+  z-index: 100;
+  height: 0;
+  margin-bottom: -1rem;
+  overflow: visible;
 }
-
+.st-key-account_bar {
+  height: 0;
+  overflow: visible;
+  align-items: flex-end;
+}
 [class*="st-key-account_menu"] {
   display: flex;
   justify-content: flex-end;
+  width: auto !important;
 }
-
+[class*="st-key-account_menu"] button {
+  margin-top: 0.15rem;
+  backdrop-filter: blur(8px);
+  background: color-mix(in srgb, var(--sb-surface) 85%, transparent);
+}
+/* Keep the page title clear of the account button. */
+[data-testid="stMainBlockContainer"] [data-testid="stHeading"]:has(h1) {
+  padding-right: 10rem;
+}
 [class*="st-key-account_menu"] button {
   border-radius: 999px;
   font-weight: 600;
 }
-
 .st-key-account_panel {
   min-width: 15rem;
 }
-
 .st-key-account_panel button :is(div, span) {
   justify-content: flex-start;
   text-align: left;
 }
-
 .sb-user {
   display: flex;
   align-items: center;
   gap: 0.8rem;
   padding: 0.25rem 0.1rem 0.6rem;
 }
-
 .sb-avatar {
   height: 42px;
   width: 42px;
@@ -103,13 +139,11 @@
   color: #fff;
   background: linear-gradient(135deg, var(--sb-green), var(--sb-teal));
 }
-
 .sb-user__email {
   font-weight: 650;
   line-height: 1.25;
   overflow-wrap: anywhere;
 }
-
 .sb-user__meta {
   font-size: 0.82rem;
   opacity: 0.7;
@@ -121,12 +155,110 @@
 [class*="st-key-ask_delete_profile"] button {
   color: var(--sb-risk);
 }
-
 [class*="st-key-yes_delete_profile"] button,
 [class*="st-key-yes_history"] button {
   background: var(--sb-risk);
   border-color: var(--sb-risk);
   color: #fff;
+}
+
+/* ---------- Chat messages ---------- */
+/* Your own messages: a compact bubble on the right, sized to the text. */
+[data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]) {
+  width: fit-content;
+  max-width: min(75%, 40rem);
+  margin-left: auto;
+  padding: 0.6rem 1rem;
+  border-radius: 1.1rem 1.1rem 0.3rem 1.1rem;
+  background: color-mix(in srgb, var(--sb-teal) 22%, var(--sb-surface));
+}
+[data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"])
+  [data-testid="stChatMessageAvatarUser"] {
+  display: none;
+}
+[data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"])
+  [data-testid="stMarkdownContainer"] {
+  margin-bottom: 0;
+  overflow-wrap: anywhere;
+}
+[data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]) p:last-child {
+  margin-bottom: 0;
+}
+
+/* "SafeBite is checking" typing dots, shown while the agent works. */
+.sb-typing {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  height: 1.9rem;
+}
+.sb-typing span {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.35;
+  animation: sb-typing 1.2s infinite ease-in-out;
+}
+.sb-typing span:nth-child(2) { animation-delay: 0.15s; }
+.sb-typing span:nth-child(3) { animation-delay: 0.3s; }
+@keyframes sb-typing {
+  0%, 60%, 100% { opacity: 0.35; transform: translateY(0); }
+  30% { opacity: 0.9; transform: translateY(-0.25rem); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sb-typing span { animation: none; opacity: 0.6; }
+}
+
+/* The element that carries the scroll-to-newest-message script should not take up space. */
+[data-testid="stElementContainer"]:has(> [data-testid="stHtml"] > .sb-autoscroll:only-child) {
+  display: none;
+}
+
+/* ---------- Chat bar: camera button and chat input in one rounded box ---------- */
+/* Same width as the page content above it, so the bar lines up with the messages. */
+[data-testid="stBottomBlockContainer"] {
+  max-width: 1120px;
+  margin: 0 auto;
+  padding-bottom: 1.5rem;
+}
+.st-key-chat_bar {
+  padding: 0.3rem 0.4rem;
+  border: 1px solid var(--sb-line);
+  border-radius: 1.5rem;
+  background: var(--sb-surface);
+  box-shadow: 0 10px 30px light-dark(rgba(0, 0, 0, 0.08), rgba(0, 0, 0, 0.35));
+}
+.st-key-chat_bar:focus-within {
+  border-color: color-mix(in srgb, var(--sb-teal) 65%, transparent);
+}
+.st-key-chat_bar [data-testid="stHorizontalBlock"] {
+  gap: 0.15rem;
+}
+.st-key-chat_bar [data-testid="stColumn"]:first-child {
+  flex: 0 0 auto !important;
+  width: auto !important;
+  min-width: 0 !important;
+}
+/* The chat input's own box blends into the bar. */
+.st-key-chat_bar [data-testid="stChatInput"] > div {
+  border: none;
+  background: transparent;
+  box-shadow: none;
+}
+.st-key-camera_open button {
+  height: 2.6rem;
+  width: 2.6rem;
+  min-height: 0;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+}
+.st-key-camera_open button:hover,
+.st-key-camera_open button:focus-visible {
+  background: color-mix(in srgb, var(--sb-teal) 22%, transparent);
+  color: inherit;
 }
 
 /* ---------- Chips (reusable) ---------- */
@@ -151,22 +283,10 @@
   border-left: 6px solid var(--c);
   background: color-mix(in srgb, var(--c) 9%, transparent);
 }
-
-.sb-result--risk {
-  --c: var(--sb-risk);
-}
-
-.sb-result--possible {
-  --c: var(--sb-warn);
-}
-
-.sb-result--none {
-  --c: var(--sb-info);
-}
-
-.sb-result--cannot {
-  --c: var(--sb-muted);
-}
+.sb-result--risk { --c: var(--sb-risk); }
+.sb-result--possible { --c: var(--sb-warn); }
+.sb-result--none { --c: var(--sb-info); }
+.sb-result--cannot { --c: var(--sb-muted); }
 
 .sb-result__head {
   display: flex;
@@ -178,7 +298,6 @@
   /* Mix with the text colour so the title keeps contrast in light and dark themes. */
   color: color-mix(in srgb, var(--c) 72%, currentColor);
 }
-
 /* Icons are CSS masks, not inline SVG: st.html's sanitizer strips <svg> elements.
  * "No match" uses a magnifier, not a tick: the checker only searched the readable text,
  * it did not prove the product is safe. */
@@ -190,39 +309,23 @@
   -webkit-mask: var(--sb-icon) center / contain no-repeat;
   mask: var(--sb-icon) center / contain no-repeat;
 }
-
-.sb-result--risk {
-  --sb-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M12 7.5v5.5M12 16.5v.01'/%3E%3C/svg%3E");
-}
-
-.sb-result--possible {
-  --sb-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 4 3 20h18L12 4z'/%3E%3Cpath d='M12 10v4M12 17v.01'/%3E%3C/svg%3E");
-}
-
-.sb-result--cannot {
-  --sb-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M9.6 9.6a2.5 2.5 0 1 1 3.5 2.3c-.7.4-1.1.9-1.1 1.7M12 17v.01'/%3E%3C/svg%3E");
-}
-
-.sb-result--none {
-  --sb-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='11' cy='11' r='6.5'/%3E%3Cpath d='m20 20-4.4-4.4'/%3E%3C/svg%3E");
-}
-
+.sb-result--risk { --sb-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M12 7.5v5.5M12 16.5v.01'/%3E%3C/svg%3E"); }
+.sb-result--possible { --sb-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 4 3 20h18L12 4z'/%3E%3Cpath d='M12 10v4M12 17v.01'/%3E%3C/svg%3E"); }
+.sb-result--cannot { --sb-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M9.6 9.6a2.5 2.5 0 1 1 3.5 2.3c-.7.4-1.1.9-1.1 1.7M12 17v.01'/%3E%3C/svg%3E"); }
+.sb-result--none { --sb-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='11' cy='11' r='6.5'/%3E%3Cpath d='m20 20-4.4-4.4'/%3E%3C/svg%3E"); }
 .sb-result__text {
   margin: 0.55rem 0 0;
   line-height: 1.55;
 }
-
 .sb-result__chips {
   display: flex;
   flex-wrap: wrap;
   gap: 0.4rem;
   margin-top: 0.7rem;
 }
-
 .sb-evidence {
   margin-top: 0.7rem;
 }
-
 .sb-quote {
   margin: 0;
   padding: 0.55rem 0.85rem;
@@ -233,7 +336,6 @@
   line-height: 1.55;
   overflow-wrap: anywhere;
 }
-
 .sb-quote mark {
   color: inherit;
   font-weight: 700;
@@ -241,13 +343,11 @@
   border-radius: 4px;
   background: color-mix(in srgb, var(--c) 32%, transparent);
 }
-
 .sb-evidence__meta {
   margin-top: 0.3rem;
   font-size: 0.8rem;
   opacity: 0.72;
 }
-
 .sb-result__foot {
   margin-top: 0.85rem;
   padding-top: 0.55rem;
@@ -258,64 +358,48 @@
 
 /* ---------- Sign-in, sign-up and landing pages ---------- */
 [data-testid="stApp"]:has(.st-key-auth_root) {
-  background-image:
-    radial-gradient(circle at 12% 18%, rgba(82, 152, 57, 0.15), transparent 24rem),
-    radial-gradient(circle at 88% 84%, rgba(32, 120, 106, 0.15), transparent 26rem);
-  background-attachment: fixed;
+  --sb-glow-a: light-dark(rgba(82, 152, 57, 0.15), rgba(56, 121, 248, 0.16));
+  --sb-glow-b: light-dark(rgba(32, 120, 106, 0.15), rgba(45, 170, 115, 0.12));
 }
-
-[data-testid="stApp"]:has(.st-key-auth_root) [data-testid="stHeader"] {
-  background: transparent;
-}
-
 .st-key-auth_root [data-testid="stImage"] {
   display: flex;
   justify-content: center;
 }
-
 .st-key-auth_root [data-testid="stTextInput"] input {
   min-height: 2.7rem;
 }
-
 .st-key-auth_root button {
   min-height: 2.7rem;
 }
-
 .st-key-auth_root button[kind="primary"],
 .st-key-auth_root button[kind="primaryFormSubmit"] {
   min-height: 2.8rem;
   font-weight: 600;
 }
-
 .st-key-auth_card {
   padding: 1.5rem 1.25rem 1.25rem;
   border-radius: 18px;
-  background: color-mix(in srgb, currentColor 3%, transparent);
-  box-shadow: 0 16px 42px color-mix(in srgb, #000 12%, transparent);
+  background: light-dark(color-mix(in srgb, currentColor 3%, transparent), #151d27);
+  box-shadow: 0 16px 42px light-dark(rgba(0, 0, 0, 0.12), rgba(0, 0, 0, 0.34));
   backdrop-filter: blur(6px);
 }
-
 .st-key-auth_landing {
   min-height: calc(100vh - 8rem);
   justify-content: center;
 }
-
 .st-key-auth_card [data-testid="stForm"] {
   border: none;
   padding: 0;
 }
-
 .st-key-google_login button [data-testid="stMarkdownContainer"] {
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 0.6rem;
 }
-
 .st-key-google_login button [data-testid="stMarkdownContainer"] p {
   margin: 0;
 }
-
 .st-key-google_login button [data-testid="stMarkdownContainer"]::before {
   content: "";
   display: inline-block;
@@ -324,13 +408,11 @@
   flex: 0 0 19px;
   background: center / contain no-repeat var(--sb-google-icon);
 }
-
 .auth-eyebrow {
   opacity: 0.7;
   font-size: 0.9rem;
   margin-bottom: 0.1rem;
 }
-
 .auth-title {
   font-size: 2rem;
   font-weight: 700;
@@ -338,12 +420,10 @@
   line-height: 1.2;
   margin: 0 0 1.4rem 0;
 }
-
 .auth-muted {
   opacity: 0.7;
   font-size: 0.9rem;
 }
-
 .landing-copy {
   max-width: 660px;
   margin: 0.5rem auto 1.6rem auto;
@@ -352,7 +432,6 @@
   line-height: 1.65;
   text-align: center;
 }
-
 .landing-eyebrow {
   color: color-mix(in srgb, var(--sb-teal) 60%, currentColor);
   font-size: 0.78rem;
@@ -364,21 +443,20 @@
 
 /* ---------- Small screens ---------- */
 @media (max-width: 640px) {
-
   .block-container,
   [data-testid="stMainBlockContainer"] {
     padding-top: 3.5rem;
   }
-
   /* Account button becomes icon-only so the header row never wraps. */
   [class*="st-key-account_menu"] button p {
     display: none;
   }
-
+  [data-testid="stMainBlockContainer"] [data-testid="stHeading"]:has(h1) {
+    padding-right: 3.5rem;
+  }
   .auth-title {
     font-size: 1.7rem;
   }
-
   [data-testid="stHeading"] h1 {
     font-size: 2rem;
   }

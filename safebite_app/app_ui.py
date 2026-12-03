@@ -1,4 +1,4 @@
-"""File containing the UI of the app"""
+"""Authenticated SafeBite screens: account menu, profiles, history, and label chat."""
 
 from __future__ import annotations
 
@@ -42,12 +42,25 @@ def _profile_store() -> MongoProfileStore:
     return store
 
 
-_NAV_LABELS = {
-    "home": ":material/fact_check: Label checker",
-    "profile": ":material/account_circle: Profile",
-    "manage_profiles": ":material/tune: Manage profiles",
-    "history": ":material/history: History",
-}
+# Scrolls the page to the newest chat message. Fixed text with no user input in it; it runs via
+# st.html(..., unsafe_allow_javascript=True) because Streamlit does not follow new messages itself.
+_SCROLL_TO_BOTTOM = (
+    '<div class="sb-autoscroll"></div><script>setTimeout(() => {'
+    ' const main = document.querySelector(\'[data-testid="stMain"]\');'
+    ' if (main) main.scrollTo({top: main.scrollHeight, behavior: "smooth"}); }, 150)</script>'
+)
+_TYPING_DOTS = (
+    '<div class="sb-typing" role="status" aria-label="SafeBite is checking">'
+    "<span></span><span></span><span></span></div>"
+)
+
+
+_NAV_ITEMS = (
+    ("home", "Label checker", ":material/fact_check:"),
+    ("profile", "Profile overview", ":material/account_circle:"),
+    ("manage_profiles", "Manage profiles", ":material/tune:"),
+    ("history", "Scanning history", ":material/history:"),
+)
 
 
 @st.dialog("Scan a label")
@@ -65,17 +78,18 @@ def _camera_dialog() -> None:
         st.rerun()
 
 
-def _account_menu(user_email: str, profile_count: int, auth_method: str) -> None:
-    """Account popover at the top right of every screen: who is signed in, and sign-out.
-
-    Page navigation is not in here on purpose. Streamlit keeps a popover open across reruns and
-    offers no way to close it from code, so a nav link inside it would leave it hanging open.
-    """
+def _account_menu(user_email: str, profile_count: int, auth_method: str, view: str) -> None:
+    """Account dropdown at the top right of every screen: user, page navigation, sign-out."""
     short = "Guest" if auth_method == "guest" else (user_email.split("@")[0] or "Account")
     if len(short) > 16:
         short = short[:15] + "\u2026"
+    # The key includes the page: Streamlit keeps a popover open across reruns while its identity
+    # is unchanged and offers no way to close it from code, so a new key per page makes the menu
+    # start closed after you pick a page.
     with st.popover(
-        short, icon=":material/account_circle:", key="account_menu", help="Account"
+        short,
+        icon=":material/account_circle:",
+        key=f"account_menu_{view}",
     ), st.container(key="account_panel"):
         initial = escape((user_email[:1] or "G").upper())
         plural = "" if profile_count == 1 else "s"
@@ -84,6 +98,17 @@ def _account_menu(user_email: str, profile_count: int, auth_method: str) -> None
             f'<div><div class="sb-user__email">{escape(user_email)}</div>'
             f'<div class="sb-user__meta">{profile_count} profile{plural}</div></div></div>'
         )
+        for view_key, label, icon in _NAV_ITEMS:
+            if st.button(
+                label,
+                icon=icon,
+                key=f"account_{view_key}",
+                width="stretch",
+                type="secondary" if view_key == view else "tertiary",
+            ):
+                st.session_state["app_view"] = view_key
+                st.rerun()
+        st.divider()
         signout = "Exit guest session" if auth_method == "guest" else "Sign out"
         if st.button(
             signout, icon=":material/logout:", key="account_signout", width="stretch", type="tertiary"
@@ -167,25 +192,11 @@ def render_app(user_key: str, user_email: str, auth_method: str) -> None:
     view = st.session_state.get("app_view", "home")
 
     def header(title: str) -> None:
-        title_col, menu_col = st.columns([5, 1.3], vertical_alignment="center", wrap=False)
-        with title_col:
-            st.title(title)
-        with menu_col:
-            _account_menu(user_email, len(profiles), auth_method)
-        # Keyed by view so the selection always starts on the current page, even when another
-        # button (e.g. "Create a profile") changed the view.
-        choice = st.segmented_control(
-            "Go to",
-            list(_NAV_LABELS),
-            default=view,
-            format_func=_NAV_LABELS.__getitem__,
-            key=f"nav_{view}",
-            required=True,
-            label_visibility="collapsed",
-        )
-        if choice and choice != view:
-            st.session_state["app_view"] = choice
-            st.rerun()
+        # The account menu sits in its own zero-height bar that styles.css pins to the top right,
+        # so it stays in place while the page scrolls.
+        with st.container(key="account_bar"):
+            _account_menu(user_email, len(profiles), auth_method, view)
+        st.title(title)
 
     @st.dialog("Delete profile?")
     def confirm_delete_profile(profile_id: str, name: str) -> None:
@@ -426,26 +437,38 @@ def render_app(user_key: str, user_email: str, auth_method: str) -> None:
             st.warning("Some extracted text may be unclear. Review and correct it before use.")
 
     header("Check a food label")
-    if st.button(
-        "Scan a label with the camera",
-        icon=":material/photo_camera:",
-        key="camera_open",
-        help="Take a photo of the ingredient list. You can also attach a photo with + below.",
-    ):
-        st.session_state["camera_generation"] = st.session_state.get("camera_generation", 0) + 1
-        _camera_dialog()
 
     for message in st.session_state.messages:
         with st.chat_message(message["role"]):
             st.markdown(message["content"])
             _show_assessment(message.get("assessment"))
-    submission = st.chat_input(
-        "Ask SafeBite to check this label",
-        key="safe_chat_input",
-        accept_file=True,
-        file_type=["jpg", "jpeg", "png"],
-        max_upload_size=3,
-    )
+    if st.session_state.pop("scroll_chat", False):
+        st.html(_SCROLL_TO_BOTTOM, unsafe_allow_javascript=True)
+    # Chat bar pinned to the bottom of the page: camera button, then the chat input (+ attaches a
+    # photo). The column sizes are overridden in styles.css so the camera column fits its button.
+    with st.bottom, st.container(key="chat_bar"):
+        camera_col, chat_col = st.columns(
+            [1, 20], gap="small", vertical_alignment="center", wrap=False
+        )
+        with camera_col:
+            if st.button(
+                "",
+                icon=":material/photo_camera:",
+                key="camera_open",
+                help="Scan a label with the camera. You can also attach a photo with +.",
+            ):
+                st.session_state["camera_generation"] = (
+                    st.session_state.get("camera_generation", 0) + 1
+                )
+                _camera_dialog()
+        with chat_col:
+            submission = st.chat_input(
+                "Ask SafeBite to check this label",
+                key="safe_chat_input",
+                accept_file=True,
+                file_type=["jpg", "jpeg", "png"],
+                max_upload_size=3,
+            )
     prompt = pending_chat_text
     if submission is not None:
         if hasattr(submission, "files"):
@@ -460,20 +483,26 @@ def render_app(user_key: str, user_email: str, auth_method: str) -> None:
             prompt = str(submission).strip() or pending_chat_text
     if prompt:
         st.session_state.messages.append({"role": "user", "content": prompt})
-        pending = explicit_allergy_additions(prompt, selected)
-        assessment_data = None
-        if pending:
-            st.session_state["pending_allergen_additions"] = [item.value for item in pending]
-            response = "I noticed a new allergy. Would you like to add it to the active profile?"
-        elif quick := basic_reply(prompt):
-            response = quick
-        elif not active or not st.session_state.get("label_data"):
-            response = "Choose an allergy profile and save a label first, then I can check it."
-        else:
-            turn = ask(prompt, AllergenProfile(selected_allergens=selected), LabelExtraction.model_validate(st.session_state.label_data))
-            response = turn.answer
-            if turn.assessment: assessment_data = turn.assessment.model_dump(mode="json")
+        # Show the question straight away, with typing dots while the agent works.
+        with st.chat_message("user"):
+            st.markdown(prompt)
+        with st.chat_message("assistant"):
+            st.html(_TYPING_DOTS + _SCROLL_TO_BOTTOM, unsafe_allow_javascript=True)
+            pending = explicit_allergy_additions(prompt, selected)
+            assessment_data = None
+            if pending:
+                st.session_state["pending_allergen_additions"] = [item.value for item in pending]
+                response = "I noticed a new allergy. Would you like to add it to the active profile?"
+            elif quick := basic_reply(prompt):
+                response = quick
+            elif not active or not st.session_state.get("label_data"):
+                response = "Choose an allergy profile and save a label first, then I can check it."
+            else:
+                turn = ask(prompt, AllergenProfile(selected_allergens=selected), LabelExtraction.model_validate(st.session_state.label_data))
+                response = turn.answer
+                if turn.assessment: assessment_data = turn.assessment.model_dump(mode="json")
         st.session_state.messages.append({"role": "assistant", "content": response, "assessment": assessment_data})
+        st.session_state["scroll_chat"] = True
         st.rerun()
     if st.session_state.get("pending_allergen_additions"):
         pending = [AllergenId(value) for value in st.session_state["pending_allergen_additions"]]

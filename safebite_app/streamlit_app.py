@@ -7,10 +7,10 @@ from uuid import uuid4
 import streamlit as st
 from streamlit.errors import StreamlitSecretNotFoundError
 
-from safebite_app.styles import inject_styles
 from safebite_agent.config import MONGODB_DATABASE, MONGODB_URI
 from safebite_agent.email_auth import AccountStoreError, EmailAccount, MongoAccountStore
 from safebite_agent.profile_store import identity_key
+from safebite_app.styles import inject_styles
 
 _LOGO_PATH = Path(__file__).resolve().parent.parent / "assets" / "safebite-logo.png"
 _WORDMARK_PATH = Path(__file__).resolve().parent.parent / "assets" / "safebite-wordmark.png"
