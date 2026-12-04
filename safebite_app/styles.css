@@ -246,9 +246,16 @@
   background: transparent;
   box-shadow: none;
 }
+/* Pull the chat input left so the camera and + icons sit evenly spaced, like one toolbar. */
+.st-key-chat_bar [data-testid="stColumn"]:last-child {
+  margin-left: -0.75rem;
+}
+.st-key-camera_open {
+  margin-left: 0.2rem;
+}
 .st-key-camera_open button {
-  height: 2.6rem;
-  width: 2.6rem;
+  height: 2.4rem;
+  width: 2.4rem;
   min-height: 0;
   padding: 0;
   border: none;
@@ -460,4 +467,37 @@
   [data-testid="stHeading"] h1 {
     font-size: 2rem;
   }
+}
+
+/* ---------- Health tools ---------- */
+.sb-stat {
+  --c: var(--sb-green);
+  padding: 1rem 1.2rem;
+  border-radius: var(--sb-radius);
+  border: 1px solid color-mix(in srgb, var(--c) 40%, transparent);
+  border-left: 6px solid var(--c);
+  background: color-mix(in srgb, var(--c) 10%, transparent);
+}
+.sb-stat--warn { --c: var(--sb-warn); }
+.sb-stat--risk { --c: var(--sb-risk); }
+.sb-stat--info { --c: var(--sb-info); }
+.sb-stat__label {
+  font-size: 0.85rem;
+  font-weight: 600;
+  opacity: 0.75;
+}
+.sb-stat__value {
+  font-size: 2.2rem;
+  font-weight: 750;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+  color: color-mix(in srgb, var(--c) 70%, currentColor);
+}
+.sb-stat__note {
+  font-weight: 600;
+  margin-top: 0.1rem;
+}
+[class*="st-key-health_card_"] {
+  height: 100%;
+  padding: 0.4rem 0.3rem;
 }

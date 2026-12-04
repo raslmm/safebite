@@ -81,3 +81,33 @@ def test_profile_round_trip_and_delete_are_scoped_by_user(monkeypatch: Any) -> N
     assert store.load(user_b) is None
     store.delete(user_a)
     assert store.load(user_a) is None
+
+
+def test_bmi_is_saved_per_user_without_touching_allergy_profiles(monkeypatch: Any) -> None:
+    monkeypatch.setattr(profile_store, "MongoClient", FakeClient)
+    store = MongoProfileStore("mongodb://fake", "safebite")
+    user_a = identity_key("issuer", "user-a")
+    user_b = identity_key("issuer", "user-b")
+    profile = AllergenProfile(selected_allergens=[AllergenId.MILK])
+    store.save(user_a, profile, "en")
+
+    store.save_bmi(user_a, bmi=22.86, category="Healthy weight", height_cm=175, weight_kg=70)
+
+    saved = store.load_bmi(user_a)
+    assert saved is not None
+    assert saved.bmi == 22.9
+    assert saved.category == "Healthy weight"
+    assert store.load_bmi(user_b) is None
+    loaded = store.load(user_a)
+    assert loaded is not None and loaded.allergens == profile
+
+
+def test_bmi_out_of_range_is_rejected(monkeypatch: Any) -> None:
+    monkeypatch.setattr(profile_store, "MongoClient", FakeClient)
+    store = MongoProfileStore("mongodb://fake", "safebite")
+    try:
+        store.save_bmi("user", bmi=0, category="", height_cm=0, weight_kg=70)
+    except ProfileStoreError:
+        pass
+    else:
+        raise AssertionError("An impossible BMI must not be saved.")

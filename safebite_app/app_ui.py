@@ -18,6 +18,7 @@ from safebite_agent.profile_store import (
     MongoProfileStore,
     ProfileStoreError,
     StoredAllergyProfile,
+    StoredBmi,
     StoredGood,
 )
 from safebite_agent.product_scanner import ProductScanError, extract_label_from_image
@@ -57,6 +58,7 @@ _TYPING_DOTS = (
 
 _NAV_ITEMS = (
     ("home", "Label checker", ":material/fact_check:"),
+    ("health", "Health tools", ":material/monitor_heart:"),
     ("profile", "Profile overview", ":material/account_circle:"),
     ("manage_profiles", "Manage profiles", ":material/tune:"),
     ("history", "Scanning history", ":material/history:"),
@@ -75,6 +77,59 @@ def _camera_dialog() -> None:
     )
     if photo is not None:
         st.session_state["pending_scan_image_bytes"] = photo.getvalue()
+        st.rerun()
+
+
+# Pages that belong to a menu item, so the menu highlights the right entry.
+_NAV_SECTION = {"bmi": "health", "tdee": "health"}
+
+# Health tools -------------------------------------------------------------------------------
+# BMI bands are the WHO adult categories. TDEE uses the Mifflin-St Jeor BMR equation times a
+# standard activity factor. Both are estimates for adults, not medical advice.
+_BMI_BANDS = (
+    (18.5, "Underweight", "warn"),
+    (25.0, "Healthy weight", "ok"),
+    (30.0, "Overweight", "warn"),
+    (float("inf"), "Obesity", "risk"),
+)
+_ACTIVITY_LEVELS = {
+    "Sedentary (little or no exercise)": 1.2,
+    "Lightly active (1-3 days a week)": 1.375,
+    "Moderately active (3-5 days a week)": 1.55,
+    "Very active (6-7 days a week)": 1.725,
+    "Extra active (hard daily exercise or physical job)": 1.9,
+}
+
+
+def bmi_value(height_cm: float, weight_kg: float) -> float:
+    height_m = height_cm / 100
+    return weight_kg / (height_m * height_m)
+
+
+def bmi_category(bmi: float) -> tuple[str, str]:
+    """Return (category name, tone) for an adult BMI."""
+    for upper, name, tone in _BMI_BANDS:
+        if bmi < upper:
+            return name, tone
+    return _BMI_BANDS[-1][1], _BMI_BANDS[-1][2]
+
+
+def bmr_mifflin(sex: str, age: int, height_cm: float, weight_kg: float) -> float:
+    base = 10 * weight_kg + 6.25 * height_cm - 5 * age
+    return base + 5 if sex == "Male" else base - 161
+
+
+def _stat_card(label: str, value: str, note: str, tone: str = "ok") -> None:
+    st.html(
+        f'<div class="sb-stat sb-stat--{tone}"><div class="sb-stat__label">{escape(label)}</div>'
+        f'<div class="sb-stat__value">{escape(value)}</div>'
+        f'<div class="sb-stat__note">{escape(note)}</div></div>'
+    )
+
+
+def _back_to_health_tools() -> None:
+    if st.button("Health tools", icon=":material/arrow_back:", key="health_back", type="tertiary"):
+        st.session_state["app_view"] = "health"
         st.rerun()
 
 
@@ -104,7 +159,7 @@ def _account_menu(user_email: str, profile_count: int, auth_method: str, view: s
                 icon=icon,
                 key=f"account_{view_key}",
                 width="stretch",
-                type="secondary" if view_key == view else "tertiary",
+                type="secondary" if view_key == _NAV_SECTION.get(view, view) else "tertiary",
             ):
                 st.session_state["app_view"] = view_key
                 st.rerun()
@@ -261,6 +316,130 @@ def render_app(user_key: str, user_email: str, auth_method: str) -> None:
         with no:
             if st.button("No, keep it", key=f"no_history_{good_id}", width="stretch"):
                 st.rerun()
+
+    if view == "health":
+        header("Health tools")
+        st.caption("Quick calculators for adults. They give estimates, not medical advice.")
+        bmi_col, tdee_col = st.columns(2, gap="medium")
+        with bmi_col, st.container(border=True, key="health_card_bmi"):
+            st.markdown("#### :material/monitor_weight: BMI")
+            st.write("Body mass index from your height and weight. You can save it to your profile.")
+            if st.button("Calculate BMI", type="primary", key="open_bmi", width="stretch"):
+                st.session_state["app_view"] = "bmi"
+                st.rerun()
+        with tdee_col, st.container(border=True, key="health_card_tdee"):
+            st.markdown("#### :material/local_fire_department: TDEE")
+            st.write("Total daily energy expenditure: about how many calories you burn in a day.")
+            if st.button("Calculate TDEE", type="primary", key="open_tdee", width="stretch"):
+                st.session_state["app_view"] = "tdee"
+                st.rerun()
+        return
+
+    if view == "bmi":
+        _back_to_health_tools()
+        header("BMI calculator")
+        saved_bmi: StoredBmi | None
+        if auth_method == "guest":
+            saved_bmi = st.session_state.get("guest_bmi")
+        else:
+            assert store is not None
+            try:
+                saved_bmi = store.load_bmi(user_key)
+            except ProfileStoreError as exc:
+                st.error(str(exc))
+                saved_bmi = None
+        with st.form("bmi_form", border=True):
+            height_col, weight_col = st.columns(2)
+            with height_col:
+                height_cm = st.number_input(
+                    "Height (cm)", min_value=50.0, max_value=272.0, step=0.5, format="%.1f",
+                    value=saved_bmi.height_cm if saved_bmi else 170.0,
+                )
+            with weight_col:
+                weight_kg = st.number_input(
+                    "Weight (kg)", min_value=10.0, max_value=400.0, step=0.5, format="%.1f",
+                    value=saved_bmi.weight_kg if saved_bmi else 70.0,
+                )
+            if st.form_submit_button("Calculate BMI", type="primary"):
+                bmi = bmi_value(height_cm, weight_kg)
+                st.session_state["bmi_result"] = {
+                    "bmi": bmi, "height_cm": height_cm, "weight_kg": weight_kg,
+                }
+        result = st.session_state.get("bmi_result")
+        if result:
+            category, tone = bmi_category(result["bmi"])
+            _stat_card(
+                "Your BMI", f"{result['bmi']:.1f}", category, tone,
+            )
+            st.caption(
+                "Adult ranges: under 18.5 underweight, 18.5 to 24.9 healthy, 25 to 29.9 "
+                "overweight, 30 and over obesity. BMI does not account for muscle, age or build."
+            )
+            where = "for this guest session" if auth_method == "guest" else "to your profile"
+            if st.button(f"Save BMI {where}", icon=":material/save:", key="save_bmi"):
+                if auth_method == "guest":
+                    st.session_state["guest_bmi"] = StoredBmi(
+                        round(result["bmi"], 1), category, result["height_cm"],
+                        result["weight_kg"], datetime.now(UTC),
+                    )
+                    st.toast("BMI saved for this guest session.", icon=":material/check:")
+                    st.rerun()
+                else:
+                    assert store is not None
+                    try:
+                        store.save_bmi(
+                            user_key, bmi=result["bmi"], category=category,
+                            height_cm=result["height_cm"], weight_kg=result["weight_kg"],
+                        )
+                    except ProfileStoreError as exc:
+                        st.error(str(exc))
+                    else:
+                        st.toast("BMI saved to your profile.", icon=":material/check:")
+                        st.rerun()
+        if saved_bmi:
+            st.caption(
+                f"Last saved: BMI {saved_bmi.bmi:.1f} ({saved_bmi.category}) on "
+                f"{saved_bmi.saved_at.strftime('%Y-%m-%d')}."
+            )
+        return
+
+    if view == "tdee":
+        _back_to_health_tools()
+        header("TDEE calculator")
+        with st.form("tdee_form", border=True):
+            sex_col, age_col = st.columns(2)
+            with sex_col:
+                sex = st.radio("Sex", ["Female", "Male"], horizontal=True)
+            with age_col:
+                age = st.number_input("Age", min_value=15, max_value=100, value=30, step=1)
+            height_col, weight_col = st.columns(2)
+            with height_col:
+                height_cm = st.number_input(
+                    "Height (cm)", min_value=50.0, max_value=272.0, value=170.0, step=0.5, format="%.1f"
+                )
+            with weight_col:
+                weight_kg = st.number_input(
+                    "Weight (kg)", min_value=10.0, max_value=400.0, value=70.0, step=0.5, format="%.1f"
+                )
+            activity = st.selectbox("Activity level", list(_ACTIVITY_LEVELS))
+            if st.form_submit_button("Calculate TDEE", type="primary"):
+                bmr = bmr_mifflin(sex, int(age), height_cm, weight_kg)
+                st.session_state["tdee_result"] = {
+                    "bmr": bmr, "tdee": bmr * _ACTIVITY_LEVELS[activity],
+                }
+        result = st.session_state.get("tdee_result")
+        if result:
+            tdee_col, bmr_col = st.columns(2)
+            with tdee_col:
+                _stat_card("Your TDEE", f"{result['tdee']:,.0f} kcal/day", "Calories to maintain your weight")
+            with bmr_col:
+                _stat_card("Your BMR", f"{result['bmr']:,.0f} kcal/day", "Calories burned at complete rest", "info")
+            st.caption(
+                f"Rough guide: about {result['tdee'] - 500:,.0f} kcal/day to lose and "
+                f"{result['tdee'] + 500:,.0f} kcal/day to gain around 0.5 kg a week. "
+                "Mifflin-St Jeor estimate for adults; talk to a professional for personal advice."
+            )
+        return
 
     if view == "profile":
         header("Your profile")

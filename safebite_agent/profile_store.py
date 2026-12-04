@@ -49,6 +49,15 @@ class StoredGood:
     saved_at: datetime
 
 
+@dataclass(frozen=True)
+class StoredBmi:
+    bmi: float
+    category: str
+    height_cm: float
+    weight_kg: float
+    saved_at: datetime
+
+
 def identity_key(issuer: str, subject: str) -> str:
     """Return a stable, pseudonymous key for one authentication issuer/subject pair."""
     issuer = issuer.strip()
@@ -276,6 +285,60 @@ class MongoProfileStore:
             self._profiles.delete_one({"_id": user_key})
         except PyMongoError:
             raise ProfileStoreError("Could not delete the saved allergy profile.") from None
+
+    def save_bmi(
+        self,
+        user_key: str,
+        *,
+        bmi: float,
+        category: str,
+        height_cm: float,
+        weight_kg: float,
+    ) -> None:
+        """Save the user's latest BMI result on their profile document."""
+        if not (0 < bmi < 200 and 0 < height_cm < 300 and 0 < weight_kg < 700):
+            raise ProfileStoreError("The BMI result is out of range and was not saved.")
+        now = datetime.now(UTC)
+        try:
+            self._profiles.update_one(
+                {"_id": user_key},
+                {
+                    "$set": {
+                        "bmi": {
+                            "value": round(bmi, 1),
+                            "category": category,
+                            "height_cm": round(height_cm, 1),
+                            "weight_kg": round(weight_kg, 1),
+                            "saved_at": now,
+                        },
+                        "updated_at": now,
+                    },
+                    "$setOnInsert": {"created_at": now},
+                },
+                upsert=True,
+            )
+        except PyMongoError:
+            raise ProfileStoreError("Could not save your BMI to your profile.") from None
+
+    def load_bmi(self, user_key: str) -> StoredBmi | None:
+        """Return the user's last saved BMI, if any."""
+        try:
+            document = self._profiles.find_one({"_id": user_key})
+        except PyMongoError:
+            raise ProfileStoreError("Could not load your saved BMI.") from None
+        record = document.get("bmi") if document else None
+        if not isinstance(record, dict) or not isinstance(record.get("saved_at"), datetime):
+            return None
+        try:
+            return StoredBmi(
+                bmi=float(record["value"]),
+                category=str(record.get("category", "")),
+                height_cm=float(record["height_cm"]),
+                weight_kg=float(record["weight_kg"]),
+                saved_at=record["saved_at"],
+            )
+        except (KeyError, TypeError, ValueError):
+            return None
 
     def list_scanned_goods(self, user_key: str) -> list[StoredGood]:
         """Return a user's saved product summaries, newest first."""
