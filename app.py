@@ -31,7 +31,7 @@ _STATE_LABELS = {
 }
 _ALLERGENS_BY_ID = {item.allergen_id: item for item in EU_ALLERGEN_CATALOG.allergens}
 _LOGO_PATH = Path(__file__).resolve().parent / "assets" / "safebite-logo.png"
-_WORDMARK_PATH = Path(__file__).resolve().parent / "assets" / "safebite-wordmark.png"
+_WORDMARK_PATH = Path(__file__).resolve().parent / "assets" / "safebite-wordmark.svg"
 _GOOGLE_ICON_PATH = Path(__file__).resolve().parent / "assets" / "google-g.svg"
 
 
@@ -245,7 +245,7 @@ def _render_centered_wordmark(width: int = 340) -> None:
     image_data = base64.b64encode(_WORDMARK_PATH.read_bytes()).decode("ascii")
     st.markdown(
         f'<div style="width:100%;display:flex;justify-content:center;align-items:center">'
-        f'<img src="data:image/png;base64,{image_data}" alt="SafeBite" '
+        f'<img src="data:image/svg+xml;base64,{image_data}" alt="SafeBite" '
         f'style="display:block;width:min({width}px,100%);height:auto;margin:0 auto"></div>',
         unsafe_allow_html=True,
     )
@@ -670,6 +670,7 @@ st.markdown(
     """<style>
     .block-container {max-width: 1120px; padding-top: 2rem; padding-bottom: 2rem;}
     [data-testid="stSidebar"] {border-right: 1px solid rgba(128,128,128,.18);}
+    [data-testid="stSidebar"] [data-testid="stImage"] img {border-radius: 0;}
     </style>""",
     unsafe_allow_html=True,
 )
