@@ -13,6 +13,12 @@ from safebite_agent.agent import ask, basic_reply
 from safebite_agent.allergen_reference import EU_ALLERGEN_CATALOG
 from safebite_agent.config import MONGODB_DATABASE, MONGODB_URI
 from safebite_agent.email_auth import AccountStoreError, EmailAccount, MongoAccountStore
+from safebite_agent.i18n import (
+    LANGUAGE_NAMES,
+    Language,
+    language_from_locale,
+    translate,
+)
 from safebite_agent.profile_store import (
     MongoProfileStore,
     ProfileStoreError,
@@ -33,6 +39,119 @@ _ALLERGENS_BY_ID = {item.allergen_id: item for item in EU_ALLERGEN_CATALOG.aller
 _LOGO_PATH = Path(__file__).resolve().parent / "assets" / "safebite-logo.png"
 _WORDMARK_PATH = Path(__file__).resolve().parent / "assets" / "safebite-wordmark.svg"
 _GOOGLE_ICON_PATH = Path(__file__).resolve().parent / "assets" / "google-g.svg"
+
+
+# Typed or chosen values that must survive a language change, because Streamlit can treat a
+# widget with a new label as a new, empty widget.
+_KEEP_ON_LANGUAGE_CHANGE = (
+    "login_email",
+    "register_email",
+    "profile_widget",
+    "profile_consent",
+    "previous_good",
+    "product_name_input",
+    "product_code_input",
+    "ingredients_input",
+    "contains_input",
+    "may_contain_input",
+    "label_language",
+    "label_review_confirmed",
+    "save_goods_consent",
+)
+
+
+def _language() -> Language:
+    """The interface language: the user's choice, or the browser's language at first."""
+    if "_language" not in st.session_state:
+        st.session_state["_language"] = language_from_locale(st.context.locale)
+    return st.session_state["_language"]
+
+
+def t(text: str, **values: str) -> str:
+    """Show fixed app text in the interface language."""
+    return translate(text, _language(), **values)
+
+
+def _change_language(widget_key: str) -> None:
+    st.session_state["_language"] = st.session_state[widget_key]
+    st.session_state["_language_chosen"] = True
+    for key in list(st.session_state):
+        if key in _KEEP_ON_LANGUAGE_CHANGE or str(key).startswith("scan_input_mode_"):
+            st.session_state[key] = st.session_state[key]
+
+
+def _language_picker() -> None:
+    """Language choice for the pages shown before sign-in."""
+    st.session_state["auth_language"] = _language()
+    _, picker = st.columns([3, 1])
+    with picker:
+        st.selectbox(
+            t("Language"),
+            options=list(LANGUAGE_NAMES),
+            format_func=lambda code: LANGUAGE_NAMES[code],
+            key="auth_language",
+            label_visibility="collapsed",
+            on_change=_change_language,
+            args=("auth_language",),
+        )
+
+
+def _translate_streamlit_text() -> None:
+    """Replace text built into Streamlit's own widgets, which has no translation setting."""
+    if _language() != "pt":
+        return
+    st.markdown(
+        """<style>
+        [data-testid="stFileUploaderDropzone"] button p,
+        [data-testid="stFileUploaderDropzoneInstructions"] span,
+        [data-testid="stCameraInputButton"],
+        [data-testid="stCameraInputWebcamComponent"] p,
+        [data-testid="stCameraInputWebcamComponent"] p a { font-size: 0 !important; }
+        [data-testid="stFileUploaderDropzone"] button p::after,
+        [data-testid="stFileUploaderDropzoneInstructions"] span::after,
+        [data-testid="stCameraInputButton"]::after,
+        [data-testid="stCameraInputWebcamComponent"] p::before,
+        [data-testid="stCameraInputWebcamComponent"] p a::after { font-size: .875rem; }
+        [data-testid="stFileUploaderDropzone"] button p::after { content: "Carregar"; }
+        [data-testid="stFileUploaderDropzoneInstructions"] span::after {
+            content: "10 MB por ficheiro • JPG, PNG";
+        }
+        [data-testid="stCameraInputButton"]::after { content: "Limpar fotografia"; }
+        [data-testid="stCameraInputWebcamComponent"] [data-testid="stCameraInputButton"]::after {
+            content: "Tirar fotografia";
+        }
+        [data-testid="stCameraInputWebcamComponent"] p::before {
+            content: "Esta aplicação pretende utilizar a sua câmara. ";
+        }
+        [data-testid="stCameraInputWebcamComponent"] p a::after {
+            content: "Saiba como permitir o acesso.";
+        }
+        [data-testid="InputInstructions"] { display: none; }
+        </style>""",
+        unsafe_allow_html=True,
+    )
+
+
+def _allergen_name(allergen_id: AllergenId) -> str:
+    allergen = _ALLERGENS_BY_ID[allergen_id]
+    return allergen.name_pt if _language() == "pt" else allergen.name_en
+
+
+def _allergen_label(allergen_id: AllergenId) -> str:
+    allergen = _ALLERGENS_BY_ID[allergen_id]
+    if _language() == "pt":
+        return allergen.name_pt
+    return f"{allergen.name_en} / {allergen.name_pt}"
+
+
+def _message_text(message: dict[str, Any]) -> str:
+    """Chat text; the app's own replies follow the interface language."""
+    if message["role"] == "user":
+        return message["content"]
+    if allergens := message.get("allergens"):
+        names = ", ".join(_allergen_name(AllergenId(value)) for value in allergens)
+        return t(message["content"], names=names)
+    return t(message["content"])
 
 
 @st.cache_resource(show_spinner=False)
@@ -238,7 +357,7 @@ def _auth_styles() -> None:
 
 def _auth_error() -> None:
     if auth_error := st.session_state.pop("_safebite_auth_error", None):
-        st.error(auth_error)
+        st.error(t(auth_error))
 
 
 def _render_centered_wordmark(width: int = 340) -> None:
@@ -266,133 +385,148 @@ def _render_landing_page() -> None:
         </style>""",
         unsafe_allow_html=True,
     )
+    _language_picker()
     _, center, _ = st.columns([1, 2, 1])
     with center:
         _render_centered_wordmark()
         st.markdown(
-            '<div class="landing-eyebrow">FOOD LABELS, MADE CLEAR</div>', unsafe_allow_html=True
-        )
-        st.markdown(
-            '<div class="landing-copy">Check packaged-food labels against your allergy profile, '
-            "with clear evidence and results.</div>",
+            f'<div class="landing-eyebrow">{t("FOOD LABELS, MADE CLEAR")}</div>',
             unsafe_allow_html=True,
         )
-        if st.button("Get started", type="primary", use_container_width=True, key="landing_start"):
+        st.markdown(
+            '<div class="landing-copy">'
+            + t(
+                "Check packaged-food labels against your allergy profile, "
+                "with clear evidence and results."
+            )
+            + "</div>",
+            unsafe_allow_html=True,
+        )
+        if st.button(
+            t("Get started"), type="primary", use_container_width=True, key="landing_start"
+        ):
             st.session_state["_safebite_auth_view"] = "login"
             st.rerun()
         st.markdown(
             '<p class="auth-muted" style="text-align:center;margin-top:1rem">'
-            "Save your information by logging in, or continue as guest!</p>",
+            + t("Save your information by logging in, or continue as guest!")
+            + "</p>",
             unsafe_allow_html=True,
         )
 
 
 def _render_login_page(auth_configured: bool) -> None:
     _auth_styles()
+    _language_picker()
     _, center, _ = st.columns([1.1, 1.35, 1.1])
     with center, st.container(border=True):
         st.markdown(
-            '<div class="auth-eyebrow">Please enter your details</div>', unsafe_allow_html=True
+            f'<div class="auth-eyebrow">{t("Please enter your details")}</div>',
+            unsafe_allow_html=True,
         )
-        st.markdown('<div class="auth-title">Welcome back</div>', unsafe_allow_html=True)
+        st.markdown(f'<div class="auth-title">{t("Welcome back")}</div>', unsafe_allow_html=True)
         _auth_error()
         if st.session_state.pop("_safebite_forgot_notice", False):
             st.info(
-                "Sorry, but we don't really do that... :/"
-                "Try Google sign-in or contact the app administrator."
+                t(
+                    "Sorry, but we don't really do that... :/ "
+                    "Try Google sign-in or contact the app administrator."
+                )
             )
 
         with st.form("email_login_form"):
             st.text_input(
-                "Email address",
+                t("Email address"),
                 key="login_email",
-                placeholder="Email address",
+                placeholder=t("Email address"),
                 label_visibility="collapsed",
             )
             st.text_input(
-                "Password",
+                t("Password"),
                 type="password",
                 key="login_password",
-                placeholder="Password",
+                placeholder=t("Password"),
                 label_visibility="collapsed",
             )
             st.form_submit_button(
-                "Sign in",
+                t("Sign in"),
                 type="primary",
                 use_container_width=True,
                 on_click=_email_login_callback,
             )
 
-        _, forgot_col = st.columns([1.3, 1])
+        _, forgot_col = st.columns([1, 3] if _language() == "pt" else [1.3, 1])
         with forgot_col:
-            if st.button("Forgot password?", key="forgot_password", type="tertiary"):
+            if st.button(t("Forgot password?"), key="forgot_password", type="tertiary"):
                 st.session_state["_safebite_forgot_notice"] = True
                 st.rerun()
 
         st.markdown(
-            '<div class="auth-muted" style="text-align:center;margin:.6rem 0">or</div>',
+            f'<div class="auth-muted" style="text-align:center;margin:.6rem 0">{t("or")}</div>',
             unsafe_allow_html=True,
         )
         if not auth_configured:
-            st.info("Google sign-in is not configured yet.")
-        elif st.button("Sign in with Google", use_container_width=True, key="google_login"):
+            st.info(t("Google sign-in is not configured yet."))
+        elif st.button(t("Sign in with Google"), use_container_width=True, key="google_login"):
             st.login()
 
         st.markdown(
             '<div class="auth-muted" style="text-align:center;margin-top:1.1rem">'
-            "Don’t have an account?</div>",
+            + t("Don’t have an account?")
+            + "</div>",
             unsafe_allow_html=True,
         )
-        if st.button("Sign up", use_container_width=True, key="show_signup"):
+        if st.button(t("Sign up"), use_container_width=True, key="show_signup"):
             st.session_state["_safebite_auth_view"] = "signup"
             st.session_state.pop("_safebite_auth_error", None)
             st.rerun()
 
-        if st.button("Continue as guest", use_container_width=True, key="guest_login"):
+        if st.button(t("Continue as guest"), use_container_width=True, key="guest_login"):
             _guest_login_callback()
             st.rerun()
 
 
 def _render_signup_page() -> None:
     _auth_styles()
+    _language_picker()
     _, center, _ = st.columns([1.1, 1.35, 1.1])
     with center, st.container(border=True):
         st.markdown(
-            '<div class="auth-eyebrow">Create your SafeBite account</div>',
+            f'<div class="auth-eyebrow">{t("Create your SafeBite account")}</div>',
             unsafe_allow_html=True,
         )
-        st.markdown('<div class="auth-title">Sign up</div>', unsafe_allow_html=True)
+        st.markdown(f'<div class="auth-title">{t("Sign up")}</div>', unsafe_allow_html=True)
         _auth_error()
-        st.caption("Use a password with at least 6 characters.")
+        st.caption(t("Use a password with at least 6 characters."))
         with st.form("email_register_form"):
             st.text_input(
-                "Email address",
+                t("Email address"),
                 key="register_email",
-                placeholder="Email address",
+                placeholder=t("Email address"),
                 label_visibility="collapsed",
             )
             st.text_input(
-                "Password",
+                t("Password"),
                 type="password",
                 key="register_password",
-                placeholder="Password",
+                placeholder=t("Password"),
                 label_visibility="collapsed",
             )
             st.text_input(
-                "Confirm password",
+                t("Confirm password"),
                 type="password",
                 key="register_password_confirm",
-                placeholder="Confirm password",
+                placeholder=t("Confirm password"),
                 label_visibility="collapsed",
             )
             st.form_submit_button(
-                "Create account",
+                t("Create account"),
                 type="primary",
                 use_container_width=True,
                 on_click=_email_register_callback,
             )
-        st.caption("Don't worry, we won't be asking you to verify email ownership :)")
-        if st.button("Back to sign in", key="back_to_login", type="tertiary"):
+        st.caption(t("Don't worry, we won't be asking you to verify email ownership :)"))
+        if st.button(t("Back to sign in"), key="back_to_login", type="tertiary"):
             st.session_state["_safebite_auth_view"] = "login"
             st.session_state.pop("_safebite_auth_error", None)
             st.rerun()
@@ -416,26 +550,25 @@ def _show_assessment(data: dict[str, Any] | None) -> None:
     state = assessment.state
     with st.container(border=True):
         if state == "risk_found":
-            st.error(f"**{_STATE_LABELS[state]}**")
+            st.error(f"**{t(_STATE_LABELS[state])}**")
         elif state == "possible_risk":
-            st.warning(f"**{_STATE_LABELS[state]}**")
+            st.warning(f"**{t(_STATE_LABELS[state])}**")
         elif state == "cannot_assess":
-            st.info(f"**{_STATE_LABELS[state]}**")
+            st.info(f"**{t(_STATE_LABELS[state])}**")
         else:
-            st.info(f"**{_STATE_LABELS[state]}**")
+            st.info(f"**{t(_STATE_LABELS[state])}**")
 
-        st.write(assessment.explanation)
+        st.write(t(assessment.explanation))
         shown_allergens: set[AllergenId] = set()
         for evidence in assessment.evidence:
             if evidence.allergen_id in shown_allergens:
                 continue
             shown_allergens.add(evidence.allergen_id)
-            allergen = _ALLERGENS_BY_ID[evidence.allergen_id]
             st.markdown(f"> {evidence.quote}")
             st.caption(
-                f"{allergen.name_en} / {allergen.name_pt} · "
-                f"{evidence.evidence_type.replace('_', ' ')} · "
-                f"Annex II ({evidence.source_version})"
+                f"{_allergen_label(evidence.allergen_id)} · "
+                f"{t(evidence.evidence_type.replace('_', ' '))} · "
+                f"{t('Annex II')} ({evidence.source_version})"
             )
 
 
@@ -488,7 +621,8 @@ def _delete_previous_good() -> None:
         return
     if st.session_state.get("active_auth_method") == "guest":
         st.session_state["guest_scanned_goods"] = [
-            item for item in st.session_state.get("guest_scanned_goods", [])
+            item
+            for item in st.session_state.get("guest_scanned_goods", [])
             if item.good_id != good_id
         ]
     else:
@@ -534,12 +668,11 @@ def _confirm_allergen_additions() -> None:
                 AllergenProfile(selected_allergens=merged),
                 st.session_state.get("profile_language", "en"),
             )
-            st.session_state["profile_update_notice"] = (
-                "Allergy added and saved to your account."
-            )
+            st.session_state["profile_update_notice"] = "Allergy added and saved to your account."
         except ProfileStoreError as exc:
-            st.session_state["profile_update_notice"] = (
-                f"Added to the active selection, but the account save failed: {exc}"
+            st.session_state["profile_update_notice"] = t(
+                "Added to the active selection, but the account save failed: {error}",
+                error=t(str(exc)),
             )
     else:
         st.session_state["profile_update_notice"] = (
@@ -557,6 +690,7 @@ st.set_page_config(
     page_icon=str(_LOGO_PATH),
     layout="wide",
 )
+_translate_streamlit_text()
 
 try:
     auth_configured = bool(st.secrets.get("auth"))
@@ -571,7 +705,7 @@ if not guest_id and email_account_id:
     try:
         email_account = _account_store().get_account(str(email_account_id))
     except AccountStoreError as exc:
-        st.error(str(exc))
+        st.error(t(str(exc)))
         st.stop()
     if email_account is None:
         st.session_state.pop("_safebite_email_account_id", None)
@@ -588,7 +722,7 @@ if not guest_id and email_account is None and not google_logged_in:
 
 if guest_id:
     user_key = f"guest:{guest_id}"
-    user_email = "Guest"
+    user_email = t("Guest")
     auth_method = "guest"
 elif email_account is not None:
     user_key = identity_key("safebite-email-password", email_account.account_id)
@@ -597,7 +731,7 @@ elif email_account is not None:
 else:
     user_claims = st.user.to_dict()
     user_key = identity_key(str(user_claims.get("iss", "")), str(user_claims.get("sub", "")))
-    user_email = str(user_claims.get("email", "signed in"))
+    user_email = str(user_claims.get("email", t("signed in")))
     auth_method = "google"
 
 stored_profile = None
@@ -607,8 +741,8 @@ if auth_method != "guest":
         store = _profile_store()
         stored_profile = store.load(user_key)
     except ProfileStoreError as exc:
-        st.error(str(exc))
-        st.info("Check docs/LOGIN_AND_MONGODB.md for login and database setup.")
+        st.error(t(str(exc)))
+        st.info(t("Check docs/LOGIN_AND_MONGODB.md for login and database setup."))
         st.stop()
 
 st.session_state["active_auth_method"] = auth_method
@@ -652,9 +786,15 @@ if st.session_state.get("active_user_key") != user_key:
         if stored_profile
         else []
     )
-    st.session_state.profile_language = (
-        stored_profile.preferred_language if stored_profile else "en"
-    )
+    # A language picked before signing in wins over the saved one.
+    chosen_language = st.session_state.pop("_language_chosen", False)
+    if (
+        stored_profile
+        and not chosen_language
+        and stored_profile.preferred_language in LANGUAGE_NAMES
+    ):
+        st.session_state["_language"] = stored_profile.preferred_language
+    st.session_state.profile_language = _language()
     st.session_state.profile_consent = stored_profile is not None
     st.session_state.pop("label_data", None)
     st.session_state.messages = [
@@ -688,48 +828,54 @@ if "messages" not in st.session_state:
 
 with st.sidebar:
     st.image(str(_WORDMARK_PATH), width=190)
-    st.caption(f"Food-label screening · {user_email} · {auth_method}")
+    st.caption(f"{t('Food-label screening')} · {user_email} · {t(auth_method)}")
     signout_label = "Exit guest session" if auth_method == "guest" else "Sign out"
-    if st.button(signout_label, use_container_width=True):
+    if st.button(t(signout_label), use_container_width=True):
+        current_language = _language()
         st.session_state.clear()
+        st.session_state["_language"] = current_language
         if auth_method == "google":
             st.logout()
             st.stop()
         else:
             st.rerun()
 
-    st.subheader("Your profile")
+    st.subheader(t("Your profile"))
     selected_allergens = st.multiselect(
-        "Select the allergens you want to check",
+        t("Select the allergens you want to check"),
         options=list(_ALLERGENS_BY_ID),
-        format_func=lambda allergen_id: (
-            f"{_ALLERGENS_BY_ID[allergen_id].name_en} / {_ALLERGENS_BY_ID[allergen_id].name_pt}"
-        ),
+        format_func=_allergen_label,
         key="profile_widget",
-        placeholder="Choose one or more",
+        placeholder=t("Choose one or more"),
     )
     st.selectbox(
-        "Preferred language",
-        options=["en", "pt"],
-        format_func=lambda code: "English" if code == "en" else "Português",
+        t("Preferred language"),
+        options=list(LANGUAGE_NAMES),
+        format_func=lambda code: LANGUAGE_NAMES[code],
         key="profile_language",
+        on_change=_change_language,
+        args=("profile_language",),
     )
     if auth_method == "guest":
         st.caption(
-            "Guest mode: your allergy selections and label stay in this session only. "
-            "They are not saved to an account or MongoDB."
+            t(
+                "Guest mode: your allergy selections and label stay in this session only. "
+                "They are not saved to an account or MongoDB."
+            )
         )
     else:
         st.checkbox(
-            "I agree to save my allergy selections to my account for future sessions.",
+            t("I agree to save my allergy selections to my account for future sessions."),
             key="profile_consent",
-            help="Allergy information is sensitive health data. Save only if you want this feature.",
+            help=t(
+                "Allergy information is sensitive health data. Save only if you want this feature."
+            ),
         )
-        if st.button("Save profile", type="primary", use_container_width=True):
+        if st.button(t("Save profile"), type="primary", use_container_width=True):
             if not st.session_state.profile_consent:
-                st.warning("Agree to profile storage before saving.")
+                st.warning(t("Agree to profile storage before saving."))
             elif not selected_allergens:
-                st.warning("Choose at least one allergen before saving.")
+                st.warning(t("Choose at least one allergen before saving."))
             else:
                 try:
                     assert store is not None
@@ -738,17 +884,19 @@ with st.sidebar:
                         AllergenProfile(selected_allergens=selected_allergens),
                         st.session_state.profile_language,
                     )
-                    st.success("Allergy profile saved to your account.")
+                    st.success(t("Allergy profile saved to your account."))
                 except ProfileStoreError as exc:
-                    st.error(str(exc))
+                    st.error(t(str(exc)))
 
-        with st.expander("Delete saved profile"):
-            st.caption("This permanently removes your saved allergy selections from the database.")
+        with st.expander(t("Delete saved profile")):
+            st.caption(
+                t("This permanently removes your saved allergy selections from the database.")
+            )
             confirm_delete = st.checkbox(
-                "I understand this cannot be undone.", key="confirm_delete_profile"
+                t("I understand this cannot be undone."), key="confirm_delete_profile"
             )
             st.button(
-                "Delete my saved profile",
+                t("Delete my saved profile"),
                 key="delete_profile",
                 disabled=not confirm_delete,
                 on_click=_delete_saved_profile,
@@ -756,32 +904,37 @@ with st.sidebar:
         if notice := st.session_state.pop("profile_delete_notice", None):
             level, message = notice
             if level == "error":
-                st.error(message)
+                st.error(t(message))
             else:
-                st.success(message)
+                st.success(t(message))
 
     st.divider()
-    st.subheader("Scan a product")
+    st.subheader(t("Scan a product"))
     st.caption(
-        "Capture the ingredient panel or upload a clear label photo. "
-        "Check the extracted text before saving it."
+        t(
+            "Capture the ingredient panel or upload a clear label photo. "
+            "Check the extracted text before saving it."
+        )
     )
     scan_mode = st.radio(
-        "Image source",
+        t("Image source"),
         options=["Upload photo", "Use camera"],
+        format_func=t,
         horizontal=True,
         label_visibility="collapsed",
         key=f"scan_input_mode_{scan_widget_suffix}",
     )
     if scan_mode == "Upload photo":
         image_file = st.file_uploader(
-            "Upload label image",
+            t("Upload label image"),
             type=["jpg", "jpeg", "png"],
             key=f"scan_image_upload_{scan_widget_suffix}",
             max_upload_size=10,
         )
     else:
-        image_file = st.camera_input("Take label photo", key=f"scan_camera_image_{scan_widget_suffix}")
+        image_file = st.camera_input(
+            t("Take label photo"), key=f"scan_camera_image_{scan_widget_suffix}"
+        )
     if image_file is not None:
         image_bytes = image_file.getvalue()
         image_digest = hashlib.sha256(image_bytes).hexdigest()
@@ -800,7 +953,7 @@ with st.sidebar:
             st.session_state.pop("scan_status", None)
             st.session_state.pop("label_data", None)
             st.session_state.pop("label_error", None)
-            with st.spinner("Reading the label…"):
+            with st.spinner(t("Reading the label…")):
                 try:
                     scan = extract_label_from_image(image_bytes)
                     st.session_state["product_name_input"] = scan.product_name
@@ -854,66 +1007,70 @@ with st.sidebar:
                         "this image; enter a supported version manually."
                     )
                 except ProductScanError as exc:
-                    st.error(str(exc))
+                    st.error(t(str(exc)))
         if st.session_state.get("scan_status"):
-            st.info(st.session_state.scan_status)
+            st.info(t(st.session_state.scan_status))
 
-    st.subheader("Label details")
-    st.caption("Review the recognized text, or enter it manually, before saving the label.")
+    st.subheader(t("Label details"))
+    st.caption(t("Review the recognized text, or enter it manually, before saving the label."))
     with st.form("label_form"):
-        st.text_input("Product name", key="product_name_input", placeholder="Optional")
+        st.text_input(t("Product name"), key="product_name_input", placeholder=t("Optional"))
         st.text_input(
-            "Printed product code (optional)",
+            t("Printed product code (optional)"),
             key="product_code_input",
-            placeholder="e.g. G-03535",
+            placeholder=t("e.g. G-03535"),
         )
         st.selectbox(
-            "Label language",
+            t("Label language"),
             options=["en", "pt", "unknown", "unsupported"],
-            format_func=lambda code: {
-                "en": "English",
-                "pt": "Português",
-                "unknown": "Unknown",
-                "unsupported": "Other language",
-            }[code],
+            format_func=lambda code: t(
+                {
+                    "en": "English",
+                    "pt": "Portuguese",
+                    "unknown": "Unknown",
+                    "unsupported": "Other language",
+                }[code]
+            ),
             key="label_language",
         )
         st.text_area(
-            "Ingredients",
+            t("Ingredients"),
             key="ingredients_input",
             height=130,
-            placeholder="e.g. wheat flour, milk powder, salt",
+            placeholder=t("e.g. wheat flour, milk powder, salt"),
         )
-        with st.expander("Contains / may contain statements"):
-            st.text_input("Contains", key="contains_input", placeholder="e.g. milk")
-            st.text_input("May contain", key="may_contain_input", placeholder="e.g. peanuts")
+        with st.expander(t("Contains / may contain statements")):
+            st.text_input(t("Contains"), key="contains_input", placeholder=t("e.g. milk"))
+            st.text_input(t("May contain"), key="may_contain_input", placeholder=t("e.g. peanuts"))
         st.checkbox(
-            "I reviewed the full package label and checked this text.",
+            t("I reviewed the full package label and checked this text."),
             key="label_review_confirmed",
         )
-        st.form_submit_button("Save reviewed label", type="primary", on_click=_save_label)
+        st.form_submit_button(t("Save reviewed label"), type="primary", on_click=_save_label)
 
     if st.session_state.get("scan_uncertain_fields"):
-        st.caption("The scan flagged text that may be unclear. Correct it above before saving.")
+        st.caption(t("The scan flagged text that may be unclear. Correct it above before saving."))
     if st.session_state.get("label_error"):
-        st.warning(st.session_state.label_error)
+        st.warning(t(st.session_state.label_error))
     elif st.session_state.get("label_data"):
-        st.success("Reviewed label saved for this session.")
+        st.success(t("Reviewed label saved for this session."))
         if auth_method != "guest":
             st.checkbox(
-                "I agree to save this product and reviewed label text to my account.",
+                t("I agree to save this product and reviewed label text to my account."),
                 key="save_goods_consent",
-                help="The uploaded image is not saved. Only the product details and reviewed label text are stored.",
+                help=t(
+                    "The uploaded image is not saved. Only the product details and reviewed label text are stored."
+                ),
             )
         else:
-            st.caption("Guest scan history is kept only for this session.")
+            st.caption(t("Guest scan history is kept only for this session."))
         if st.button(
-            "Save to previously scanned goods",
+            t("Save to previously scanned goods"),
             key="save_scanned_good",
             use_container_width=True,
         ):
             if auth_method != "guest" and not st.session_state.get("save_goods_consent"):
-                st.warning("Check the consent box before saving product history.")
+                st.warning(t("Check the consent box before saving product history."))
             else:
                 extraction = LabelExtraction.model_validate(st.session_state.label_data)
                 product_name = st.session_state.get("product_name_input", "").strip()
@@ -934,7 +1091,8 @@ with st.sidebar:
                             saved_at=datetime.now(UTC),
                         )
                         st.session_state.guest_scanned_goods = [
-                            item for item in st.session_state.guest_scanned_goods
+                            item
+                            for item in st.session_state.guest_scanned_goods
                             if not product_code or item.product_code != product_code
                         ] + [record]
                     else:
@@ -949,60 +1107,64 @@ with st.sidebar:
                             language=extraction.language,
                             source=source,
                         )
-                    st.success("Product saved to your scan history.")
+                    st.success(t("Product saved to your scan history."))
                     st.rerun()
                 except ProfileStoreError as exc:
-                    st.error(str(exc))
+                    st.error(t(str(exc)))
 
     st.divider()
     st.caption(
-        "Label photos are sent to the configured Google model for text extraction and are not stored. "
-        "Product history is saved only after you opt in and save it."
+        t(
+            "Label photos are sent to the configured Google model for text extraction and are not stored. "
+            "Product history is saved only after you opt in and save it."
+        )
     )
-    st.button("Clear session", on_click=_clear_session, use_container_width=True)
+    st.button(t("Clear session"), on_click=_clear_session, use_container_width=True)
 
     st.divider()
     if st.session_state.get("history_error"):
-        st.warning(st.session_state.history_error)
+        st.warning(t(st.session_state.history_error))
     if history_notice := st.session_state.pop("history_notice", None):
-        st.success(history_notice)
+        st.success(t(history_notice))
     if saved_goods:
         st.selectbox(
-            "Previously scanned goods",
+            t("Previously scanned goods"),
             options=[""] + [good.good_id for good in saved_goods],
             format_func=lambda good_id: (
-                "Choose a saved product…"
+                t("Choose a saved product…")
                 if not good_id
                 else next(
                     (
-                        f"{good.name} · {good.product_code}"
+                        f"{t(good.name)} · {good.product_code}"
                         if good.product_code
-                        else good.name
+                        else t(good.name)
                         for good in saved_goods
                         if good.good_id == good_id
                     ),
-                    "Saved product",
+                    t("Saved product"),
                 )
             ),
             key="previous_good",
             on_change=_restore_scanned_good,
         )
         confirm_remove_good = st.checkbox(
-            "Confirm removal of the selected scan.", key="confirm_remove_previous_good"
+            t("Confirm removal of the selected scan."), key="confirm_remove_previous_good"
         )
         st.button(
-            "Remove selected saved good",
+            t("Remove selected saved good"),
             key="remove_previous_good",
             use_container_width=True,
             disabled=not confirm_remove_good or not st.session_state.get("previous_good"),
             on_click=_delete_previous_good,
         )
     else:
-        st.caption("Previously scanned goods will appear here when saved.")
+        st.caption(t("Previously scanned goods will appear here when saved."))
 
-st.title("Check a food label")
+st.title(t("Check a food label"))
 st.write(
-    "Ask a question about the label you saved. The assessment comes from the deterministic checker."
+    t(
+        "Ask a question about the label you saved. The assessment comes from the deterministic checker."
+    )
 )
 
 profile_ready = bool(selected_allergens)
@@ -1011,26 +1173,31 @@ label_ready = bool(label_data)
 
 profile_col, label_col = st.columns(2)
 with profile_col, st.container(border=True):
-    st.markdown("**Active profile**")
+    st.markdown(f"**{t('Active profile')}**")
     st.write(
-        ", ".join(_ALLERGENS_BY_ID[item].name_en for item in selected_allergens)
+        ", ".join(_allergen_name(item) for item in selected_allergens)
         if profile_ready
-        else "No allergens selected yet."
+        else t("No allergens selected yet.")
     )
 with label_col, st.container(border=True):
-    st.markdown("**Current label**")
+    st.markdown(f"**{t('Current label')}**")
     if label_ready:
         saved_label = LabelExtraction.model_validate(label_data)
-        st.write(f"Saved · {saved_label.language.upper()} · ingredient text ready")
+        st.write(
+            t(
+                "Saved · {label_language} · ingredient text ready",
+                label_language=saved_label.language.upper(),
+            )
+        )
     else:
-        st.write("No label saved yet.")
+        st.write(t("No label saved yet."))
 
 for message in st.session_state.messages:
     with st.chat_message(message["role"]):
-        st.markdown(message["content"])
+        st.markdown(_message_text(message))
         _show_assessment(message.get("assessment"))
 
-prompt = st.chat_input("Ask SafeBite to check this label")
+prompt = st.chat_input(t("Ask SafeBite to check this label"))
 
 if prompt:
     st.session_state.messages.append({"role": "user", "content": prompt})
@@ -1041,12 +1208,9 @@ if prompt:
     active_allergens = [AllergenId(value) for value in selected_allergens]
     proposed_additions = explicit_allergy_additions(prompt, active_allergens)
     if proposed_additions:
-        st.session_state["pending_allergen_additions"] = [
-            item.value for item in proposed_additions
-        ]
-        names = ", ".join(_ALLERGENS_BY_ID[item].name_en for item in proposed_additions)
+        st.session_state["pending_allergen_additions"] = [item.value for item in proposed_additions]
         response = (
-            f"I noticed you mentioned an allergy to {names}. Would you like me to add "
+            "I noticed you mentioned an allergy to {names}. Would you like me to add "
             "that to your active allergy profile? I’ll wait for your confirmation."
         )
     elif quick_reply := basic_reply(prompt):
@@ -1058,44 +1222,48 @@ if prompt:
     else:
         active_profile = AllergenProfile(selected_allergens=selected_allergens)
         active_label = LabelExtraction.model_validate(label_data)
-        with st.spinner("Checking the label…"):
-            turn = ask(prompt, active_profile, active_label)
+        with st.spinner(t("Checking the label…")):
+            turn = ask(prompt, active_profile, active_label, language=_language())
         response = turn.answer
         if turn.assessment is not None:
             assessment_data = turn.assessment.model_dump(mode="json")
 
-    st.session_state.messages.append(
-        {"role": "assistant", "content": response, "assessment": assessment_data}
-    )
+    reply = {
+        "role": "assistant",
+        "content": response,
+        "assessment": assessment_data,
+        "allergens": [item.value for item in proposed_additions],
+    }
+    st.session_state.messages.append(reply)
     with st.chat_message("assistant"):
-        st.markdown(response)
+        st.markdown(_message_text(reply))
         _show_assessment(assessment_data)
 
 if st.session_state.get("profile_update_notice"):
-    st.info(st.session_state.pop("profile_update_notice"))
+    st.info(t(st.session_state.pop("profile_update_notice")))
 
 pending_additions = st.session_state.get("pending_allergen_additions", [])
 if pending_additions:
-    pending_names = ", ".join(
-        _ALLERGENS_BY_ID[AllergenId(value)].name_en for value in pending_additions
-    )
+    pending_names = ", ".join(_allergen_name(AllergenId(value)) for value in pending_additions)
     with st.container(border=True):
-        st.markdown(f"**Add {pending_names} to your allergy profile?**")
+        st.markdown(f"**{t('Add {names} to your allergy profile?', names=pending_names)}**")
         st.caption(
-            "SafeBite only changes your profile after you confirm here. "
-            "Your account is updated only if you already opted in to profile storage."
+            t(
+                "SafeBite only changes your profile after you confirm here. "
+                "Your account is updated only if you already opted in to profile storage."
+            )
         )
         confirm_col, decline_col = st.columns(2)
         with confirm_col:
             st.button(
-                "Add to profile",
+                t("Add to profile"),
                 key="confirm_profile_additions",
                 type="primary",
                 on_click=_confirm_allergen_additions,
             )
         with decline_col:
             st.button(
-                "Keep unchanged",
+                t("Keep unchanged"),
                 key="decline_profile_additions",
                 on_click=_decline_allergen_additions,
             )
