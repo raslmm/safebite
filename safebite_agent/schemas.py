@@ -3,13 +3,89 @@
 from enum import StrEnum
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class Contract(BaseModel):
     """Base contract: reject undeclared fields and preserve source text exactly."""
 
     model_config = ConfigDict(extra="forbid")
+
+
+class NutrientId(StrEnum):
+    ENERGY_KCAL = "energy_kcal"
+    FAT = "fat_g"
+    SATURATED_FAT = "saturated_fat_g"
+    CARBOHYDRATE = "carbohydrate_g"
+    SUGARS = "sugars_g"
+    FIBRE = "fibre_g"
+    PROTEIN = "protein_g"
+    SALT = "salt_g"
+
+
+NutritionBasis = Literal["per_100g", "per_100ml"]
+
+
+class NutritionFacts(Contract):
+    """Per-100 g (or 100 ml) values copied from the label's nutrition table, after review."""
+
+    basis: NutritionBasis = "per_100g"
+    energy_kcal: float | None = Field(default=None, ge=0, le=900)
+    fat_g: float | None = Field(default=None, ge=0, le=100)
+    saturated_fat_g: float | None = Field(default=None, ge=0, le=100)
+    carbohydrate_g: float | None = Field(default=None, ge=0, le=100)
+    sugars_g: float | None = Field(default=None, ge=0, le=100)
+    fibre_g: float | None = Field(default=None, ge=0, le=100)
+    protein_g: float | None = Field(default=None, ge=0, le=100)
+    salt_g: float | None = Field(default=None, ge=0, le=100)
+
+    @model_validator(mode="after")
+    def parts_do_not_exceed_totals(self) -> "NutritionFacts":
+        if None not in (self.fat_g, self.saturated_fat_g) and self.saturated_fat_g > self.fat_g:  # type: ignore[operator]
+            raise ValueError("Saturated fat cannot be higher than total fat.")
+        if None not in (self.carbohydrate_g, self.sugars_g) and self.sugars_g > self.carbohydrate_g:  # type: ignore[operator]
+            raise ValueError("Sugars cannot be higher than total carbohydrate.")
+        return self
+
+    def has_values(self) -> bool:
+        return any(getattr(self, n.value) is not None for n in NutrientId)
+
+
+class NutritionLimits(Contract):
+    """The user's own per-100 g upper limits, stored on an allergy profile."""
+
+    max_energy_kcal: float | None = Field(default=None, gt=0)
+    max_fat_g: float | None = Field(default=None, gt=0)
+    max_saturated_fat_g: float | None = Field(default=None, gt=0)
+    max_sugars_g: float | None = Field(default=None, gt=0)
+    max_salt_g: float | None = Field(default=None, gt=0)
+
+    def has_limits(self) -> bool:
+        return any(value is not None for value in self.model_dump().values())
+
+
+NutrientLevel = Literal["low", "medium", "high"]
+NutritionState = Literal[
+    "over_user_limit", "within_user_limits", "no_user_limits", "no_nutrition_data"
+]
+
+
+class NutrientComparison(Contract):
+    nutrient: NutrientId
+    value: float
+    level: NutrientLevel | None = None
+    user_limit: float | None = None
+    over_user_limit: bool | None = None
+
+
+class NutritionComparison(Contract):
+    """Created by Python code only; the model explains it but cannot change it."""
+
+    state: NutritionState
+    basis: NutritionBasis | None = None
+    nutrients: list[NutrientComparison] = []
+    explanation: str
+    source_id: str | None = None
 
 
 class AllergenId(StrEnum):
@@ -57,6 +133,7 @@ class LabelExtraction(Contract):
     uncertain_terms: list[str] = []
     is_complete: bool
     human_reviewed: bool = False
+    nutrition: NutritionFacts | None = None
 
 
 EvidenceLocation = Literal["ingredients", "contains", "may_contain"]
@@ -144,3 +221,4 @@ class ToolResult(Contract):
     outcome: ToolOutcome
     message: str
     assessment: RiskAssessment | None = None
+    nutrition: NutritionComparison | None = None
