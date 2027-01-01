@@ -10,7 +10,7 @@ from pymongo import MongoClient
 from pymongo.collection import Collection
 from pymongo.errors import PyMongoError
 
-from safebite_agent.schemas import AllergenId, AllergenProfile
+from safebite_agent.schemas import AllergenId, AllergenProfile, NutritionFacts, NutritionLimits
 
 COLLECTION_NAME = "user_profiles"
 SCANNED_GOODS_COLLECTION_NAME = "user_scanned_goods"
@@ -34,6 +34,7 @@ class StoredAllergyProfile:
     name: str
     allergens: AllergenProfile
     preferred_language: str
+    nutrition_limits: NutritionLimits | None = None
 
 
 @dataclass(frozen=True)
@@ -47,6 +48,7 @@ class StoredGood:
     language: str
     source: str
     saved_at: datetime
+    nutrition: NutritionFacts | None = None
 
 
 @dataclass(frozen=True)
@@ -56,6 +58,16 @@ class StoredBmi:
     height_cm: float
     weight_kg: float
     saved_at: datetime
+
+
+def _stored_nutrition(value: Any) -> NutritionFacts | None:
+    """Read saved nutrition values; an old or damaged record just has no nutrition."""
+    if not isinstance(value, dict):
+        return None
+    try:
+        return NutritionFacts.model_validate(value)
+    except ValueError:
+        return None
 
 
 def identity_key(issuer: str, subject: str) -> str:
@@ -168,6 +180,11 @@ class MongoProfileStore:
                             ]
                         ),
                         preferred_language=language,
+                        nutrition_limits=(
+                            NutritionLimits.model_validate(item["nutrition_limits"])
+                            if item.get("nutrition_limits")
+                            else None
+                        ),
                     )
                 )
             return profiles
@@ -232,6 +249,12 @@ class MongoProfileStore:
                                     item.value for item in profile.allergens.selected_allergens
                                 ],
                                 "preferred_language": profile.preferred_language,
+                                "nutrition_limits": (
+                                    profile.nutrition_limits.model_dump(exclude_none=True)
+                                    if profile.nutrition_limits
+                                    and profile.nutrition_limits.has_limits()
+                                    else None
+                                ),
                             }
                             for profile in profiles
                         ],
@@ -360,6 +383,7 @@ class MongoProfileStore:
                     language=str(document.get("language", "en")),
                     source=str(document.get("source", "photo")),
                     saved_at=document["saved_at"],
+                    nutrition=_stored_nutrition(document.get("nutrition")),
                 )
                 for document in documents
                 if isinstance(document.get("saved_at"), datetime)
@@ -378,6 +402,7 @@ class MongoProfileStore:
         may_contain_text: str,
         language: str,
         source: str,
+        nutrition: NutritionFacts | None = None,
     ) -> None:
         """Save reviewed label text, not the uploaded image, to one user's history."""
         now = datetime.now(UTC)
@@ -396,6 +421,7 @@ class MongoProfileStore:
                         "may_contain_text": may_contain_text,
                         "language": language,
                         "source": source,
+                        "nutrition": nutrition.model_dump(mode="json") if nutrition else None,
                         "saved_at": now,
                     },
                     "$setOnInsert": {"created_at": now},
