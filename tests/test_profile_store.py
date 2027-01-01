@@ -1,8 +1,13 @@
 from typing import Any
 
 from safebite_agent import profile_store
-from safebite_agent.profile_store import MongoProfileStore, ProfileStoreError, identity_key
-from safebite_agent.schemas import AllergenId, AllergenProfile
+from safebite_agent.profile_store import (
+    MongoProfileStore,
+    ProfileStoreError,
+    StoredAllergyProfile,
+    identity_key,
+)
+from safebite_agent.schemas import AllergenId, AllergenProfile, NutritionLimits
 
 
 class FakeCollection:
@@ -111,3 +116,22 @@ def test_bmi_out_of_range_is_rejected(monkeypatch: Any) -> None:
         pass
     else:
         raise AssertionError("An impossible BMI must not be saved.")
+
+
+def test_nutrition_limits_round_trip_on_named_profiles(monkeypatch: Any) -> None:
+    monkeypatch.setattr(profile_store, "MongoClient", FakeClient)
+    store = MongoProfileStore("mongodb://fake", "safebite")
+    user = identity_key("issuer", "user-a")
+    limits = NutritionLimits(max_sugars_g=10, max_salt_g=1.2)
+    profiles = [
+        StoredAllergyProfile(
+            "p1", "Me", AllergenProfile(selected_allergens=[AllergenId.MILK]), "en", limits
+        ),
+        StoredAllergyProfile("p2", "Kid", AllergenProfile(selected_allergens=[AllergenId.EGGS]), "pt"),
+    ]
+
+    store.save_profiles(user, profiles, "p1")
+
+    loaded = store.list_profiles(user)
+    assert loaded[0].nutrition_limits == limits
+    assert loaded[1].nutrition_limits is None
