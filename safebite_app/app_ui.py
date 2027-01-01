@@ -10,9 +10,11 @@ from typing import Any
 from uuid import uuid4
 
 import streamlit as st
+from pydantic import ValidationError
 
 from safebite_agent.agent import ask, basic_reply
 from safebite_agent.allergen_reference import EU_ALLERGEN_CATALOG
+from safebite_agent.product_scanner import ProductScanError, extract_label_from_image
 from safebite_agent.profile_intake import explicit_allergy_additions
 from safebite_agent.profile_store import (
     MongoProfileStore,
@@ -21,12 +23,14 @@ from safebite_agent.profile_store import (
     StoredBmi,
     StoredGood,
 )
-from safebite_agent.product_scanner import ProductScanError, extract_label_from_image
 from safebite_agent.schemas import (
     AllergenId,
     AllergenProfile,
     AllergenReference,
     LabelExtraction,
+    NutritionComparison,
+    NutritionFacts,
+    NutritionLimits,
     RiskAssessment,
 )
 
@@ -63,6 +67,101 @@ _NAV_ITEMS = (
     ("manage_profiles", "Manage profiles", ":material/tune:"),
     ("history", "Scanning history", ":material/history:"),
 )
+
+
+NUTRIENT_LABELS = {
+    "energy_kcal": "Energy (kcal)",
+    "fat_g": "Fat (g)",
+    "saturated_fat_g": "of which saturates (g)",
+    "carbohydrate_g": "Carbohydrate (g)",
+    "sugars_g": "of which sugars (g)",
+    "fibre_g": "Fibre (g)",
+    "protein_g": "Protein (g)",
+    "salt_g": "Salt (g)",
+}
+LIMIT_LABELS = {
+    "max_energy_kcal": "Max energy (kcal)",
+    "max_fat_g": "Max fat (g)",
+    "max_saturated_fat_g": "Max saturates (g)",
+    "max_sugars_g": "Max sugars (g)",
+    "max_salt_g": "Max salt (g)",
+}
+_BASIS_OPTIONS = ["per_100g", "per_100ml"]
+
+
+def _set_nutrition_inputs(facts: NutritionFacts | None) -> None:
+    """Load values into the review widgets (before they are drawn on this run)."""
+    st.session_state["nutrition_basis_input"] = facts.basis if facts else "per_100g"
+    for field in NUTRIENT_LABELS:
+        st.session_state[f"nutrition_{field}_input"] = getattr(facts, field) if facts else None
+
+
+def _nutrition_inputs() -> None:
+    """Review widgets for the per-100 g table. Empty boxes mean "not printed"."""
+    st.markdown("**Nutrition per 100 g / 100 ml** (optional)")
+    st.radio(
+        "Column used", _BASIS_OPTIONS, horizontal=True, key="nutrition_basis_input",
+        format_func=lambda b: "per 100 g" if b == "per_100g" else "per 100 ml",
+    )
+    for field, label in NUTRIENT_LABELS.items():
+        st.number_input(
+            label, min_value=0.0, step=0.1, value=None, key=f"nutrition_{field}_input"
+        )
+
+
+def _reviewed_nutrition() -> NutritionFacts | None:
+    """Build the reviewed values; raises ValidationError for impossible numbers."""
+    values = {
+        field: st.session_state.get(f"nutrition_{field}_input") for field in NUTRIENT_LABELS
+    }
+    values = {k: v for k, v in values.items() if v is not None}
+    if not values:
+        return None
+    return NutritionFacts(
+        basis=st.session_state.get("nutrition_basis_input", "per_100g"), **values
+    )
+
+
+def _limit_inputs(prefix: str, current: NutritionLimits | None) -> dict[str, float | None]:
+    """Optional per-100 g limits for a profile form. Returns raw values for validation."""
+    with st.expander("Nutrition limits per 100 g (optional)"):
+        st.caption("Leave a box empty for no limit. These are your own preferences, not advice.")
+        return {
+            field: st.number_input(
+                label, min_value=0.0, step=0.1,
+                value=getattr(current, field) if current else None,
+                key=f"{prefix}_{field}",
+            )
+            for field, label in LIMIT_LABELS.items()
+        }
+
+
+def _limits_from(values: dict[str, float | None]) -> NutritionLimits | None:
+    """Turn form values into limits; zero or empty means no limit."""
+    limits = NutritionLimits(**{k: v for k, v in values.items() if v})
+    return limits if limits.has_limits() else None
+
+
+_LEVEL_ICON = {"low": "🟢", "medium": "🟠", "high": "🔴", None: "⚪"}
+
+
+def _show_nutrition(data: dict[str, Any] | None) -> None:
+    """Draw the nutrition card from the Python comparison, never from model text."""
+    if not data:
+        return
+    result = NutritionComparison.model_validate(data)
+    with st.container(border=True):
+        unit = "100 ml" if result.basis == "per_100ml" else "100 g"
+        st.markdown(f"**Nutrition per {unit}**")
+        for row in result.nutrients:
+            label = NUTRIENT_LABELS[row.nutrient.value]
+            limit = f" · your limit {row.user_limit:g}" if row.user_limit is not None else ""
+            flag = " · **over your limit**" if row.over_user_limit else ""
+            st.markdown(f"{_LEVEL_ICON[row.level]} {label}: **{row.value:g}**{limit}{flag}")
+        st.caption(
+            f"{result.explanation} Colours use the UK FSA front-of-pack criteria. "
+            "Values come from the reviewed label. Not dietary or medical advice."
+        )
 
 
 @st.dialog("Scan a label")
@@ -187,6 +286,7 @@ def _scan_image_bytes(image_bytes: bytes) -> None:
         st.session_state["label_language"] = "en" if en else ("pt" if pt else "unsupported")
         st.session_state["label_review_confirmed"] = False
         st.session_state["scan_uncertain_fields"] = scan.uncertain_fields
+        _set_nutrition_inputs(scan.nutrition_per_100)
         st.session_state["active_label_source"] = "photo scan"
         st.session_state["scan_status"] = "English was selected when available; Portuguese is used only when English was not found. Review the extracted text."
         st.session_state.pop("label_data", None)
@@ -289,6 +389,7 @@ def render_app(user_key: str, user_email: str, auth_method: str) -> None:
                     draft["name"],
                     AllergenProfile(selected_allergens=[AllergenId(v) for v in draft["allergens"]]),
                     draft["language"],
+                    _limits_from(draft.get("nutrition_limits", {})),
                 )
                 persist([*profiles, new_profile], new_profile.profile_id)
                 st.rerun()
@@ -466,6 +567,7 @@ def render_app(user_key: str, user_email: str, auth_method: str) -> None:
                         key=f"profile_allergens_{profile.profile_id}",
                     )
                     language = st.selectbox("Preferred language", ["en", "pt"], index=["en", "pt"].index(profile.preferred_language), format_func=lambda code: "English" if code == "en" else "Português", key=f"profile_language_{profile.profile_id}")
+                    limit_values = _limit_inputs(f"profile_limits_{profile.profile_id}", profile.nutrition_limits)
                     save = st.form_submit_button("Save changes")
                 col_active, col_delete = st.columns(2)
                 with col_active:
@@ -483,7 +585,7 @@ def render_app(user_key: str, user_email: str, auth_method: str) -> None:
                     elif any(p.profile_id != profile.profile_id and p.name.casefold() == clean_name.casefold() for p in profiles):
                         st.error("Profile names must be unique.")
                     else:
-                        replacement = StoredAllergyProfile(profile.profile_id, clean_name, AllergenProfile(selected_allergens=allergens), language)
+                        replacement = StoredAllergyProfile(profile.profile_id, clean_name, AllergenProfile(selected_allergens=allergens), language, _limits_from(limit_values))
                         persist([replacement if p.profile_id == profile.profile_id else p for p in profiles], active_id)
                         st.rerun()
 
@@ -492,6 +594,7 @@ def render_app(user_key: str, user_email: str, auth_method: str) -> None:
             name = st.text_input("Name", placeholder="e.g. My profile")
             allergens = st.multiselect("Allergens", options=list(ALLERGENS), format_func=lambda key: f"{ALLERGENS[key].name_en} / {ALLERGENS[key].name_pt}", key="new_profile_allergens")
             language = st.selectbox("Preferred language", ["en", "pt"], format_func=lambda code: "English" if code == "en" else "Português", key="new_profile_language")
+            new_limit_values = _limit_inputs("new_profile_limits", None)
             create = st.form_submit_button("Create profile")
         if create:
             if not name.strip() or not allergens:
@@ -504,6 +607,7 @@ def render_app(user_key: str, user_email: str, auth_method: str) -> None:
                         "name": name.strip(),
                         "allergens": [a.value for a in allergens],
                         "language": language,
+                        "nutrition_limits": new_limit_values,
                     }
                 )
         return
@@ -529,12 +633,14 @@ def render_app(user_key: str, user_email: str, auth_method: str) -> None:
                     st.session_state["label_language"] = good.language
                     st.session_state["label_review_confirmed"] = False
                     st.session_state["active_label_source"] = "previous scan"
+                    _set_nutrition_inputs(good.nutrition)
                     st.session_state["label_data"] = LabelExtraction(
                         language=good.language,
                         ingredients_text=good.ingredients_text or None,
                         contains_text=good.contains_text or None,
                         may_contain_text=good.may_contain_text or None,
                         uncertain_fields=[], is_complete=True, human_reviewed=True,
+                        nutrition=good.nutrition,
                     ).model_dump(mode="json")
                     st.session_state["app_view"] = "home"
                     st.rerun()
@@ -586,6 +692,7 @@ def render_app(user_key: str, user_email: str, auth_method: str) -> None:
                     st.text_area("Ingredients", key="ingredients_input", height=140)
                     st.text_input("Contains", key="contains_input")
                     st.text_input("May contain", key="may_contain_input")
+                    _nutrition_inputs()
                     st.checkbox("I reviewed the full package label and checked this text.", key="label_review_confirmed")
                     if st.button("Save reviewed label", key="sidebar_save_label", type="primary"):
                         _save_current_label()
@@ -608,12 +715,15 @@ def render_app(user_key: str, user_email: str, auth_method: str) -> None:
                         st.text_area("Ingredients", key="ingredients_input", height=130)
                         st.text_input("Contains", key="contains_input")
                         st.text_input("May contain", key="may_contain_input")
+                        _nutrition_inputs()
                         st.checkbox("I reviewed the full package label and checked this text.", key="label_review_confirmed")
                         if st.form_submit_button("Save reviewed label", type="primary"):
                             _save_current_label()
                             st.rerun()
         if st.session_state.get("scan_uncertain_fields"):
             st.warning("Some extracted text may be unclear. Review and correct it before use.")
+        if st.session_state.get("label_error"):
+            st.error(st.session_state["label_error"])
 
     header("Check a food label")
 
@@ -621,6 +731,7 @@ def render_app(user_key: str, user_email: str, auth_method: str) -> None:
         with st.chat_message(message["role"]):
             st.markdown(message["content"])
             _show_assessment(message.get("assessment"))
+            _show_nutrition(message.get("nutrition"))
     if st.session_state.pop("scroll_chat", False):
         st.html(_SCROLL_TO_BOTTOM, unsafe_allow_javascript=True)
     # Chat bar pinned to the bottom of the page: camera button, then the chat input (+ attaches a
@@ -669,6 +780,7 @@ def render_app(user_key: str, user_email: str, auth_method: str) -> None:
             st.html(_TYPING_DOTS + _SCROLL_TO_BOTTOM, unsafe_allow_javascript=True)
             pending = explicit_allergy_additions(prompt, selected)
             assessment_data = None
+            nutrition_data = None
             if pending:
                 st.session_state["pending_allergen_additions"] = [item.value for item in pending]
                 response = "I noticed a new allergy. Would you like to add it to the active profile?"
@@ -677,10 +789,16 @@ def render_app(user_key: str, user_email: str, auth_method: str) -> None:
             elif not active or not st.session_state.get("label_data"):
                 response = "Choose an allergy profile and save a label first, then I can check it."
             else:
-                turn = ask(prompt, AllergenProfile(selected_allergens=selected), LabelExtraction.model_validate(st.session_state.label_data))
+                turn = ask(
+                    prompt,
+                    AllergenProfile(selected_allergens=selected),
+                    LabelExtraction.model_validate(st.session_state.label_data),
+                    nutrition_limits=active.nutrition_limits,
+                )
                 response = turn.answer
                 if turn.assessment: assessment_data = turn.assessment.model_dump(mode="json")
-        st.session_state.messages.append({"role": "assistant", "content": response, "assessment": assessment_data})
+                if turn.nutrition: nutrition_data = turn.nutrition.model_dump(mode="json")
+        st.session_state.messages.append({"role": "assistant", "content": response, "assessment": assessment_data, "nutrition": nutrition_data})
         st.session_state["scroll_chat"] = True
         st.rerun()
     if st.session_state.get("pending_allergen_additions"):
@@ -691,7 +809,7 @@ def render_app(user_key: str, user_email: str, auth_method: str) -> None:
             if st.button("Yes, add", type="primary", key="yes_add_allergens"):
                 if active:
                     merged = list(dict.fromkeys([*selected, *pending]))
-                    replacement = StoredAllergyProfile(active.profile_id, active.name, AllergenProfile(selected_allergens=merged), active.preferred_language)
+                    replacement = StoredAllergyProfile(active.profile_id, active.name, AllergenProfile(selected_allergens=merged), active.preferred_language, active.nutrition_limits)
                     persist([replacement if p.profile_id == active.profile_id else p for p in profiles], active.profile_id)
                 st.session_state.pop("pending_allergen_additions", None)
                 st.rerun()
@@ -709,12 +827,18 @@ def _save_current_label() -> None:
     if not ingredients:
         st.session_state["label_error"] = "Enter the full ingredient list before saving."
         return
+    try:
+        nutrition = _reviewed_nutrition()
+    except ValidationError as exc:
+        st.session_state["label_error"] = "Check the nutrition values: " + exc.errors()[0]["msg"].removeprefix("Value error, ")
+        return
     label = LabelExtraction(
         language=st.session_state.get("label_language", "unknown"),
         ingredients_text=ingredients,
         contains_text=st.session_state.get("contains_input", "").strip() or None,
         may_contain_text=st.session_state.get("may_contain_input", "").strip() or None,
         uncertain_fields=[], is_complete=True, human_reviewed=True,
+        nutrition=nutrition,
     )
     st.session_state["label_data"] = label.model_dump(mode="json")
     st.session_state.pop("label_error", None)
@@ -724,7 +848,7 @@ def _store_good(auth_method: str, user_key: str, store: MongoProfileStore | None
     extraction = LabelExtraction.model_validate(st.session_state["label_data"])
     name = st.session_state.get("product_name_input", "").strip() or "Scanned product"
     code = st.session_state.get("product_code_input", "").strip()
-    values = dict(name=name, product_code=code, ingredients_text=extraction.ingredients_text or "", contains_text=extraction.contains_text or "", may_contain_text=extraction.may_contain_text or "", language=extraction.language, source=st.session_state.get("active_label_source", "manual entry"))
+    values = dict(name=name, product_code=code, ingredients_text=extraction.ingredients_text or "", contains_text=extraction.contains_text or "", may_contain_text=extraction.may_contain_text or "", language=extraction.language, source=st.session_state.get("active_label_source", "manual entry"), nutrition=extraction.nutrition)
     if auth_method == "guest":
         record = StoredGood(uuid4().hex, saved_at=datetime.now(UTC), **values)
         st.session_state["guest_scanned_goods"] = [*goods, record]
