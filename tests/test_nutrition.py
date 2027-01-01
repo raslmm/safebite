@@ -1,5 +1,3 @@
-"""Offline tests for the deterministic nutrition comparison and its tool."""
-
 import pytest
 from pydantic import ValidationError
 
