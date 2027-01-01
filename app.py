@@ -44,8 +44,6 @@ _GOOGLE_ICON_PATH = Path(__file__).resolve().parent / "assets" / "google-g.svg"
 # Typed or chosen values that must survive a language change, because Streamlit can treat a
 # widget with a new label as a new, empty widget.
 _KEEP_ON_LANGUAGE_CHANGE = (
-    "login_email",
-    "register_email",
     "profile_widget",
     "profile_consent",
     "previous_good",
@@ -74,26 +72,9 @@ def t(text: str, **values: str) -> str:
 
 def _change_language(widget_key: str) -> None:
     st.session_state["_language"] = st.session_state[widget_key]
-    st.session_state["_language_chosen"] = True
     for key in list(st.session_state):
         if key in _KEEP_ON_LANGUAGE_CHANGE or str(key).startswith("scan_input_mode_"):
             st.session_state[key] = st.session_state[key]
-
-
-def _language_picker() -> None:
-    """Language choice for the pages shown before sign-in."""
-    st.session_state["auth_language"] = _language()
-    _, picker = st.columns([3, 1])
-    with picker:
-        st.selectbox(
-            t("Language"),
-            options=list(LANGUAGE_NAMES),
-            format_func=lambda code: LANGUAGE_NAMES[code],
-            key="auth_language",
-            label_visibility="collapsed",
-            on_change=_change_language,
-            args=("auth_language",),
-        )
 
 
 def _translate_streamlit_text() -> None:
@@ -385,7 +366,6 @@ def _render_landing_page() -> None:
         </style>""",
         unsafe_allow_html=True,
     )
-    _language_picker()
     _, center, _ = st.columns([1, 2, 1])
     with center:
         _render_centered_wordmark()
@@ -417,7 +397,6 @@ def _render_landing_page() -> None:
 
 def _render_login_page(auth_configured: bool) -> None:
     _auth_styles()
-    _language_picker()
     _, center, _ = st.columns([1.1, 1.35, 1.1])
     with center, st.container(border=True):
         st.markdown(
@@ -488,7 +467,6 @@ def _render_login_page(auth_configured: bool) -> None:
 
 def _render_signup_page() -> None:
     _auth_styles()
-    _language_picker()
     _, center, _ = st.columns([1.1, 1.35, 1.1])
     with center, st.container(border=True):
         st.markdown(
@@ -786,13 +764,7 @@ if st.session_state.get("active_user_key") != user_key:
         if stored_profile
         else []
     )
-    # A language picked before signing in wins over the saved one.
-    chosen_language = st.session_state.pop("_language_chosen", False)
-    if (
-        stored_profile
-        and not chosen_language
-        and stored_profile.preferred_language in LANGUAGE_NAMES
-    ):
+    if stored_profile and stored_profile.preferred_language in LANGUAGE_NAMES:
         st.session_state["_language"] = stored_profile.preferred_language
     st.session_state.profile_language = _language()
     st.session_state.profile_consent = stored_profile is not None
@@ -1026,7 +998,7 @@ with st.sidebar:
             format_func=lambda code: t(
                 {
                     "en": "English",
-                    "pt": "Portuguese",
+                    "pt": "Português",
                     "unknown": "Unknown",
                     "unsupported": "Other language",
                 }[code]

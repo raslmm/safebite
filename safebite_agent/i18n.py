@@ -13,7 +13,6 @@ LANGUAGE_NAMES: dict[Language, str] = {"en": "English", "pt": "Português"}
 
 _PT: dict[str, str] = {
     # Sign-in pages
-    "Language": "Idioma",
     "FOOD LABELS, MADE CLEAR": "RÓTULOS ALIMENTARES, SEM DÚVIDAS",
     "Check packaged-food labels against your allergy profile, with clear evidence and results.": (
         "Compare os rótulos de alimentos embalados com o seu perfil de alergias, "
@@ -128,7 +127,6 @@ _PT: dict[str, str] = {
     "e.g. G-03535": "p. ex., G-03535",
     "Label language": "Idioma do rótulo",
     "English": "Inglês",
-    "Portuguese": "Português",
     "Unknown": "Desconhecido",
     "Other language": "Outro idioma",
     "Ingredients": "Ingredientes",
