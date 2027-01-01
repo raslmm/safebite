@@ -14,7 +14,8 @@ A person shopping in Portugal selects their food allergens, uploads a photo of a
 - **References:** a small, reviewed, versioned list of canonical allergen names and aliases. Base the 14 EU allergen groups on [Regulation (EU) No 1169/2011, Annex II](https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32011R1169) and the [European Commission allergen guidance](https://food.ec.europa.eu/food-safety/campaign-2026/allergies_en). Preserve source-specific exemptions and conditions. Unreviewed terms are not confirmed matches.
 - **Data:** users can sign in with Google OpenID Connect or a course-demo email/password account, or continue as a guest. Allergy profiles and reviewed product history persist only after separate explicit opt-ins and can be deleted. Guest profile selections, product history, pasted label text, and chat remain in session state only; they are not saved to MongoDB and are cleared when the session ends. Photos are not retained by default.
 - **Profile intake:** a phrase-based detector can propose adding a known allergen after an explicit positive first-person statement. The user must confirm in the UI; saving to an account still requires profile-storage consent. The model does not update the profile.
-- **Agent data tools:** the agent can check the current, user-reviewed label against the active profile. It cannot decide the risk state, approve profile changes, or delete saved scans.
+- **Agent data tools:** the agent can check the current, user-reviewed label against the active profile and compare its reviewed nutrition values with the profile's limits. It cannot decide the risk state or nutrition levels, approve profile changes, or delete saved scans.
+- **Nutrition:** the scanner copies only the printed per 100 g / per 100 ml column; the user reviews the values before use. Python marks fat, saturates, sugars and salt as low, medium or high using the UK FSA front-of-pack criteria (drinks use half the food thresholds) and flags values above the user's own optional per-100 g limits. Missing values stay empty and are never estimated. This is label information, not dietary advice.
 
 ## Result states
 
@@ -46,4 +47,4 @@ A scan is ready to show a result only when:
 
 ## Out of scope for the first release
 
-Medication or drug-food interactions, diagnosis or treatment advice, personalized nutrition advice, PDF input, multi-photo upload, and checking unsupported label languages. Add one only after it has a reviewed source, a user story, and its own evaluation cases.
+Medication or drug-food interactions, diagnosis or treatment advice, personalized nutrition advice or diet plans (comparing label values with limits the user sets is in scope), PDF input, multi-photo upload, and checking unsupported label languages. Add one only after it has a reviewed source, a user story, and its own evaluation cases.
