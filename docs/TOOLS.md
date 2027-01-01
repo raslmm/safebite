@@ -1,4 +1,6 @@
-# Tool Contract: `check_label`
+# Tool Contracts
+
+## `check_label`
 
 ## Purpose
 
@@ -35,6 +37,47 @@ change the profile or replace the text being checked.
 ```json
 {
   "name": "check_label",
+  "arguments": {}
+}
+```
+
+## `compare_nutrition`
+
+### Purpose
+
+Compare the reviewed label's per-100 g (or per-100 ml) nutrition values with fixed reference levels
+and the active profile's optional nutrition limits. Python performs the comparison and returns a
+`NutritionComparison`; the model does not compute, estimate or change any value or level.
+
+### Model-facing schema
+
+`compare_nutrition` accepts an empty JSON object, like `check_label`. The application supplies the
+reviewed `LabelExtraction.nutrition` and the active profile's `NutritionLimits`.
+
+### Python input and result
+
+- Input: `NutritionFacts` (reviewed, range-checked; saturates cannot exceed fat and sugars cannot
+  exceed carbohydrate) and optional `NutritionLimits`.
+- Result: `ToolResult.nutrition` with a state (`over_user_limit`, `within_user_limits`,
+  `no_user_limits`, `no_nutrition_data`), one row per printed nutrient with its value, level
+  (fat, saturates, sugars and salt only), the user's limit and whether it is exceeded, plus the
+  reference source ID `uk-fsa-fop-2016`.
+- No reviewed values returns `needs_input` with `no_nutrition_data`.
+
+### Reference levels (per 100 g; drinks per 100 ml use half)
+
+| Nutrient | Low (≤) | High (>) |
+|---|---|---|
+| Fat | 3.0 g | 17.5 g |
+| Saturates | 1.5 g | 5.0 g |
+| Sugars | 5.0 g | 22.5 g |
+| Salt | 0.3 g | 1.5 g |
+
+### Example call
+
+```json
+{
+  "name": "compare_nutrition",
   "arguments": {}
 }
 ```
