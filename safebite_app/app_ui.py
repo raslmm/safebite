@@ -5,13 +5,14 @@ from __future__ import annotations
 import re
 from datetime import UTC, datetime
 from html import escape
-from typing import Any
+from typing import Any, cast
 from uuid import uuid4
 
 import streamlit as st
 
 from safebite_agent.agent import ask, basic_reply
 from safebite_agent.allergen_reference import EU_ALLERGEN_CATALOG
+from safebite_agent.product_scanner import ProductScan
 from safebite_agent.profile_intake import explicit_allergy_additions
 from safebite_agent.profile_store import (
     MongoProfileStore,
@@ -20,7 +21,6 @@ from safebite_agent.profile_store import (
     StoredBmi,
     StoredGood,
 )
-from safebite_agent.product_scanner import ProductScanError, extract_label_from_image
 from safebite_agent.schemas import (
     AllergenId,
     AllergenProfile,
@@ -28,7 +28,15 @@ from safebite_agent.schemas import (
     LabelExtraction,
     RiskAssessment,
 )
-from safebite_app.i18n import LANGUAGES, current_language, format_number, language_switch, t, t_error
+from safebite_agent.tools import ProfileChangeRequest, ToolContext, apply_profile_change
+from safebite_app.pt_version import (
+    LANGUAGES,
+    current_language,
+    format_number,
+    language_switch,
+    t,
+    t_error,
+)
 from safebite_app.styles import wordmark_html
 
 ALLERGENS = {item.allergen_id: item for item in EU_ALLERGEN_CATALOG.allergens}
@@ -96,6 +104,9 @@ def _camera_dialog_body() -> None:
     )
     if photo is not None:
         st.session_state["pending_scan_image_bytes"] = photo.getvalue()
+        st.session_state["pending_chat_text"] = t(
+            "Please read this label and tell me what you found."
+        )
         st.rerun()
 
 
@@ -198,23 +209,22 @@ def _account_menu(user_email: str, profile_count: int, auth_method: str, view: s
             st.rerun()
 
 
-def _scan_image_bytes(image_bytes: bytes) -> None:
-    try:
-        scan = extract_label_from_image(image_bytes)
-        en, pt = scan.ingredients_text_en.strip(), scan.ingredients_text_pt.strip()
-        st.session_state["product_name_input"] = scan.product_name
-        st.session_state["product_code_input"] = scan.product_code
-        st.session_state["ingredients_input"] = en or pt
-        st.session_state["contains_input"] = scan.contains_text_en.strip() or scan.contains_text_pt.strip()
-        st.session_state["may_contain_input"] = scan.may_contain_text_en.strip() or scan.may_contain_text_pt.strip()
-        st.session_state["label_language"] = "en" if en else ("pt" if pt else "unsupported")
-        st.session_state["label_review_confirmed"] = False
-        st.session_state["scan_uncertain_fields"] = scan.uncertain_fields
-        st.session_state["active_label_source"] = "photo scan"
-        st.session_state["scan_status"] = "English was selected when available; Portuguese is used only when English was not found. Review the extracted text."
-        st.session_state.pop("label_data", None)
-    except ProductScanError as exc:
-        st.session_state["scan_status"] = str(exc)
+def _stage_extracted_scan(scan: ProductScan) -> None:
+    en, pt = scan.ingredients_text_en.strip(), scan.ingredients_text_pt.strip()
+    st.session_state["product_name_input"] = scan.product_name
+    st.session_state["product_code_input"] = scan.product_code
+    st.session_state["ingredients_input"] = en or pt
+    st.session_state["contains_input"] = scan.contains_text_en.strip() or scan.contains_text_pt.strip()
+    st.session_state["may_contain_input"] = scan.may_contain_text_en.strip() or scan.may_contain_text_pt.strip()
+    st.session_state["label_language"] = "en" if en else ("pt" if pt else "unsupported")
+    st.session_state["label_review_confirmed"] = False
+    st.session_state["scan_uncertain_fields"] = scan.uncertain_fields
+    st.session_state["active_label_source"] = "photo scan"
+    st.session_state["scan_status"] = (
+        "English was selected when available; Portuguese is used only when English was not found. "
+        "Review the extracted text."
+    )
+    st.session_state.pop("label_data", None)
 
 
 def render_app(user_key: str, user_email: str, auth_method: str) -> None:
@@ -240,6 +250,8 @@ def render_app(user_key: str, user_email: str, auth_method: str) -> None:
             "ingredients_input", "contains_input", "may_contain_input", "label_language",
             "label_review_confirmed", "scan_uncertain_fields", "scan_status",
             "active_label_source", "pending_allergen_additions", "messages",
+            "pending_profile_change", "pending_scan_image_bytes", "pending_chat_text",
+            "conversation_interaction_id",
         ):
             st.session_state.pop(key, None)
     st.session_state["active_auth_method"] = auth_method
@@ -253,9 +265,6 @@ def render_app(user_key: str, user_email: str, auth_method: str) -> None:
     st.session_state["active_profile_id"] = active_id
     active = next((item for item in profiles if item.profile_id == active_id), None)
     selected = list(active.allergens.selected_allergens) if active else []
-    pending_scan = st.session_state.pop("pending_scan_image_bytes", None)
-    if pending_scan:
-        _scan_image_bytes(pending_scan)
     pending_chat_text = st.session_state.pop("pending_chat_text", None)
 
     def persist(updated: list[StoredAllergyProfile], new_active: str | None) -> None:
@@ -542,8 +551,23 @@ def render_app(user_key: str, user_email: str, auth_method: str) -> None:
         st.subheader(t("Create a profile"))
         with st.form("new_profile_form"):
             name = st.text_input(t("Name"), placeholder=t("e.g. My profile"), key="new_profile_name")
-            allergens = st.multiselect(t("Allergens"), placeholder=t("Choose options"), options=list(ALLERGENS), format_func=lambda key: f"{ALLERGENS[key].name_en} / {ALLERGENS[key].name_pt}", key="new_profile_allergens")
-            language = st.selectbox(t("Preferred language"), ["en", "pt"], index=["en", "pt"].index(current_language()), format_func=LANGUAGES.get, key="new_profile_language")
+            allergens = cast(
+                list[AllergenId],
+                st.multiselect(
+                    t("Allergens"),
+                    placeholder=t("Choose options"),
+                    options=list(ALLERGENS),
+                    format_func=lambda key: f"{ALLERGENS[key].name_en} / {ALLERGENS[key].name_pt}",
+                    key="new_profile_allergens",
+                ),
+            )
+            language = st.selectbox(
+                t("Preferred language"),
+                ["en", "pt"],
+                index=["en", "pt"].index(current_language()),
+                format_func=lambda code: LANGUAGES[code],
+                key="new_profile_language",
+            )
             create = st.form_submit_button(t("Create profile"))
         if create:
             if not name.strip() or not allergens:
@@ -609,6 +633,7 @@ def render_app(user_key: str, user_email: str, auth_method: str) -> None:
             )
             if picked != active_id:
                 st.session_state["active_profile_id"] = picked
+                st.session_state.pop("conversation_interaction_id", None)
                 if auth_method != "guest":
                     assert store is not None
                     store.save_profiles(user_key, profiles, picked)
@@ -652,8 +677,7 @@ def render_app(user_key: str, user_email: str, auth_method: str) -> None:
                 st.caption(t("No label saved yet. Scan or attach a photo, or enter the label manually."))
                 if st.session_state.get("scan_status"):
                     st.info(t_error(st.session_state["scan_status"]))
-                with st.expander(t("Enter label manually")):
-                    with st.form("manual_label_form"):
+                with st.expander(t("Enter label manually")), st.form("manual_label_form"):
                         st.text_input(t("Product name"), key="product_name_input")
                         st.text_input(t("Product code"), key="product_code_input")
                         st.selectbox(t("Label language"), ["en", "pt", "unknown", "unsupported"], format_func=t, key="label_language")
@@ -709,8 +733,9 @@ def render_app(user_key: str, user_email: str, auth_method: str) -> None:
             prompt = submission.text.strip() or pending_chat_text
             if attached_files:
                 st.session_state["pending_scan_image_bytes"] = attached_files[0].getvalue()
-                if prompt:
-                    st.session_state["pending_chat_text"] = prompt
+                st.session_state["pending_chat_text"] = prompt or t(
+                    "Please read this label and tell me what you found."
+                )
                 st.rerun()
         else:
             prompt = str(submission).strip() or pending_chat_text
@@ -731,13 +756,41 @@ def render_app(user_key: str, user_email: str, auth_method: str) -> None:
             elif quick := basic_reply(prompt, language):
                 response = quick
                 canned = False
-            elif not active or not st.session_state.get("label_data"):
-                response = "Choose an allergy profile and save a label first, then I can check it."
             else:
-                turn = ask(prompt, AllergenProfile(selected_allergens=selected), LabelExtraction.model_validate(st.session_state.label_data), language=language)
+                context = ToolContext(
+                    active_profile=AllergenProfile(selected_allergens=selected),
+                    reviewed_label=(
+                        LabelExtraction.model_validate(st.session_state.label_data)
+                        if st.session_state.get("label_data")
+                        else None
+                    ),
+                    profiles=profiles,
+                    active_profile_id=active_id,
+                    pending_image_bytes=st.session_state.get("pending_scan_image_bytes"),
+                )
+                turn = ask(
+                    prompt,
+                    context.active_profile,
+                    context.reviewed_label,
+                    language=language,
+                    context=context,
+                    previous_interaction_id=st.session_state.get("conversation_interaction_id"),
+                )
                 response = turn.answer
                 canned = turn.outcome != "answered"
                 if turn.assessment: assessment_data = turn.assessment.model_dump(mode="json")
+                if turn.interaction_id:
+                    st.session_state["conversation_interaction_id"] = turn.interaction_id
+                if context.extracted_scan is not None:
+                    _stage_extracted_scan(context.extracted_scan)
+                    st.session_state.pop("pending_scan_image_bytes", None)
+                if context.profiles != profiles or context.active_profile_id != active_id:
+                    st.session_state.pop("conversation_interaction_id", None)
+                    persist(context.profiles, context.active_profile_id)
+                if context.pending_profile_change is not None:
+                    st.session_state["pending_profile_change"] = (
+                        context.pending_profile_change.to_dict()
+                    )
         st.session_state.messages.append({"role": "assistant", "content": response, "assessment": assessment_data, "canned": canned, "language": language})
         st.session_state["scroll_chat"] = True
         st.rerun()
@@ -751,11 +804,58 @@ def render_app(user_key: str, user_email: str, auth_method: str) -> None:
                     merged = list(dict.fromkeys([*selected, *pending]))
                     replacement = StoredAllergyProfile(active.profile_id, active.name, AllergenProfile(selected_allergens=merged), active.preferred_language)
                     persist([replacement if p.profile_id == active.profile_id else p for p in profiles], active.profile_id)
+                    st.session_state.pop("conversation_interaction_id", None)
                 st.session_state.pop("pending_allergen_additions", None)
                 st.rerun()
         with no:
             if st.button(t("No, keep unchanged"), key="no_add_allergens"):
                 st.session_state.pop("pending_allergen_additions", None)
+                st.rerun()
+    if st.session_state.get("pending_profile_change"):
+        request = ProfileChangeRequest.from_dict(st.session_state["pending_profile_change"])
+        if request.operation == "delete":
+            question = t("Confirm deleting the profile **{profile}**?", profile=request.profile_name)
+        else:
+            allergen_names = ", ".join(_allergen_name(item) for item in request.allergens)
+            question = t(
+                "Confirm removing {allergens} from **{profile}**?",
+                allergens=allergen_names,
+                profile=request.profile_name,
+            )
+        st.warning(question)
+        yes, no = st.columns(2)
+        with yes:
+            if st.button(t("Yes, confirm"), type="primary", key="confirm_agent_profile_change"):
+                try:
+                    updated, next_active = apply_profile_change(profiles, active_id, request)
+                    persist(updated, next_active)
+                    st.session_state.pop("conversation_interaction_id", None)
+                    st.session_state.pop("pending_profile_change", None)
+                    messages = st.session_state.setdefault("messages", [])
+                    if request.operation == "delete":
+                        success = t(
+                            "Successfully deleted profile **{profile}**.",
+                            profile=request.profile_name,
+                        )
+                    else:
+                        success = t(
+                            "Successfully removed {allergens} from **{profile}**.",
+                            allergens=", ".join(
+                                _allergen_name(item) for item in request.allergens
+                            ),
+                            profile=request.profile_name,
+                        )
+                    success_message = {"role": "assistant", "content": success, "canned": False}
+                    if messages and messages[-1].get("role") == "assistant":
+                        messages[-1] = {**messages[-1], **success_message}
+                    else:
+                        messages.append(success_message)
+                    st.rerun()
+                except (ProfileStoreError, ValueError) as error:
+                    st.error(t_error(str(error)))
+        with no:
+            if st.button(t("No, cancel"), key="cancel_agent_profile_change"):
+                st.session_state.pop("pending_profile_change", None)
                 st.rerun()
 
 
@@ -782,7 +882,15 @@ def _store_good(auth_method: str, user_key: str, store: MongoProfileStore | None
     extraction = LabelExtraction.model_validate(st.session_state["label_data"])
     name = st.session_state.get("product_name_input", "").strip() or "Scanned product"
     code = st.session_state.get("product_code_input", "").strip()
-    values = dict(name=name, product_code=code, ingredients_text=extraction.ingredients_text or "", contains_text=extraction.contains_text or "", may_contain_text=extraction.may_contain_text or "", language=extraction.language, source=st.session_state.get("active_label_source", "manual entry"))
+    values = {
+        "name": name,
+        "product_code": code,
+        "ingredients_text": extraction.ingredients_text or "",
+        "contains_text": extraction.contains_text or "",
+        "may_contain_text": extraction.may_contain_text or "",
+        "language": extraction.language,
+        "source": st.session_state.get("active_label_source", "manual entry"),
+    }
     if auth_method == "guest":
         record = StoredGood(uuid4().hex, saved_at=datetime.now(UTC), **values)
         st.session_state["guest_scanned_goods"] = [*goods, record]
@@ -840,17 +948,21 @@ def _show_assessment(data: dict[str, Any] | None, language: str | None = None) -
     title, variant = _RESULT_STYLE.get(assessment.state, _RESULT_STYLE["cannot_assess"])
     chips: list[str] = []
     evidence_blocks: list[str] = []
-    seen: set[AllergenId] = set()
+    seen_chips: set[AllergenId] = set()
+    seen_evidence: set[tuple[AllergenId, str, str]] = set()
     for evidence in assessment.evidence:
-        if evidence.allergen_id in seen:
+        evidence_key = (evidence.allergen_id, evidence.evidence_type, evidence.quote)
+        if evidence_key in seen_evidence:
             continue
-        seen.add(evidence.allergen_id)
+        seen_evidence.add(evidence_key)
         allergen = ALLERGENS[evidence.allergen_id]
         name = f"{allergen.name_en} / {allergen.name_pt}"
         where = t(_EVIDENCE_WHERE.get(evidence.location, evidence.location), language=language)
         kind = t(evidence.evidence_type.replace("_", " "), language=language)
         annex = t("Annex II", language=language)
-        chips.append(f'<span class="sb-chip">{escape(name)}</span>')
+        if evidence.allergen_id not in seen_chips:
+            chips.append(f'<span class="sb-chip">{escape(name)}</span>')
+            seen_chips.add(evidence.allergen_id)
         evidence_blocks.append(
             '<div class="sb-evidence">'
             f'<blockquote class="sb-quote">{_highlight_quote(evidence.quote, allergen)}</blockquote>'

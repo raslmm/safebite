@@ -10,7 +10,7 @@ from safebite_agent.agent import ask, basic_reply
 from safebite_agent.llm import FunctionCall, ModelTurn
 from safebite_agent.profile_intake import explicit_allergy_additions
 from safebite_agent.schemas import AllergenId, AllergenProfile, LabelExtraction
-from safebite_app import app_ui, i18n
+from safebite_app import app_ui, pt_version
 
 ROOT = Path(__file__).resolve().parent.parent
 ERROR_CLASSES = {
@@ -41,7 +41,7 @@ def _used_strings() -> set[str]:
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name) or not node.args:
                 continue
-            is_ui = node.func.id == "t" and path.name != "i18n.py"
+            is_ui = node.func.id == "t" and path.name != "pt_version.py"
             is_agent_error = (
                 node.func.id == "Turn"
                 and len(node.args) > 1
@@ -67,20 +67,20 @@ def test_every_site_string_has_a_portuguese_translation() -> None:
     used = _used_strings()
 
     assert len(used) > 150
-    assert sorted(used - set(i18n._PT) - CLI_ONLY) == []
+    assert sorted(used - set(pt_version._PT) - CLI_ONLY) == []
 
 
 def test_translations_keep_the_same_placeholders() -> None:
     def fields(text: str) -> set[str | None]:
         return {name for _, name, _, _ in string.Formatter().parse(text) if name}
 
-    assert [en for en, pt in i18n._PT.items() if fields(en) != fields(pt)] == []
+    assert [en for en, pt in pt_version._PT.items() if fields(en) != fields(pt)] == []
 
 
 def test_error_with_http_status_is_translated(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(i18n, "current_language", lambda: "pt")
+    monkeypatch.setattr(pt_version, "current_language", lambda: "pt")
 
-    assert i18n.t_error("Google's service returned 503. Try again shortly.") == (
+    assert pt_version.t_error("Google's service returned 503. Try again shortly.") == (
         "O serviço da Google devolveu o erro 503. Tente novamente dentro de momentos."
     )
 

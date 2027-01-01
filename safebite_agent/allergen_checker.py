@@ -95,7 +95,7 @@ def _evidence(
 def _one_evidence_per_allergen(
     evidence: list[AllergenEvidence],
 ) -> list[AllergenEvidence]:
-    """Keep the strongest single example for each allergen in user-facing output."""
+    """Keep strong evidence while retaining legal-exception warnings for the same allergen."""
     priority: dict[EvidenceType, int] = {
         "direct_match": 0,
         "possible_match": 1,
@@ -105,11 +105,21 @@ def _one_evidence_per_allergen(
         "below_threshold": 5,
     }
     selected: dict[AllergenId, AllergenEvidence] = {}
+    exceptions: dict[AllergenId, AllergenEvidence] = {}
     for item in evidence:
+        if item.evidence_type == "legal_exception_review":
+            exceptions.setdefault(item.allergen_id, item)
+            continue
         current = selected.get(item.allergen_id)
         if current is None or priority[item.evidence_type] < priority[current.evidence_type]:
             selected[item.allergen_id] = item
-    return list(selected.values())
+    result: list[AllergenEvidence] = []
+    for allergen_id in dict.fromkeys(item.allergen_id for item in evidence):
+        if allergen_id in selected:
+            result.append(selected[allergen_id])
+        if allergen_id in exceptions:
+            result.append(exceptions[allergen_id])
+    return result
 
 
 def check_label(

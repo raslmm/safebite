@@ -10,6 +10,7 @@ TRACE_CONTENT: record input/output content only when explicitly enabled.
 
 import os
 from pathlib import Path
+from typing import Any
 
 from dotenv import load_dotenv
 
