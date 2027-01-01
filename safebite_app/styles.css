@@ -93,7 +93,17 @@
 .st-key-account_bar {
   height: 0;
   overflow: visible;
-  align-items: flex-end;
+  justify-content: flex-end;
+  align-items: flex-start;
+  flex-wrap: nowrap;
+}
+.st-key-language_picker {
+  width: auto !important;
+}
+.st-key-account_bar .st-key-language_picker {
+  margin-top: 0.3rem;
+  border-radius: 0.6rem;
+  background: var(--sb-surface); /* chat messages scroll underneath */
 }
 [class*="st-key-account_menu"] {
   display: flex;
@@ -105,9 +115,9 @@
   backdrop-filter: blur(8px);
   background: color-mix(in srgb, var(--sb-surface) 85%, transparent);
 }
-/* Keep the page title clear of the account button. */
+/* Keep the page title clear of the language switch and account button. */
 [data-testid="stMainBlockContainer"] [data-testid="stHeading"]:has(h1) {
-  padding-right: 10rem;
+  padding-right: 17rem;
 }
 [class*="st-key-account_menu"] button {
   border-radius: 999px;
@@ -210,8 +220,10 @@
   .sb-typing span { animation: none; opacity: 0.6; }
 }
 
-/* The element that carries the scroll-to-newest-message script should not take up space. */
-[data-testid="stElementContainer"]:has(> [data-testid="stHtml"] > .sb-autoscroll:only-child) {
+/* The elements that carry the scroll-to-newest-message and language scripts should not take up
+ * space. */
+[data-testid="stElementContainer"]:has(> [data-testid="stHtml"] > .sb-autoscroll:only-child),
+[data-testid="stElementContainer"]:has(.sb-language-script) {
   display: none;
 }
 
@@ -391,7 +403,7 @@
   backdrop-filter: blur(6px);
 }
 .st-key-auth_landing {
-  min-height: calc(100vh - 8rem);
+  min-height: calc(100vh - 12rem);
   justify-content: center;
 }
 .st-key-auth_card [data-testid="stForm"] {
@@ -459,7 +471,7 @@
     display: none;
   }
   [data-testid="stMainBlockContainer"] [data-testid="stHeading"]:has(h1) {
-    padding-right: 3.5rem;
+    padding-right: 10rem;
   }
   .auth-title {
     font-size: 1.7rem;

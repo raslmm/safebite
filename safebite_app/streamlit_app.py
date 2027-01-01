@@ -1,6 +1,5 @@
 """Streamlit entry point: sign-in / landing pages, then the authenticated app."""
 
-import base64
 from pathlib import Path
 from uuid import uuid4
 
@@ -10,10 +9,10 @@ from streamlit.errors import StreamlitSecretNotFoundError
 from safebite_agent.config import MONGODB_DATABASE, MONGODB_URI
 from safebite_agent.email_auth import AccountStoreError, EmailAccount, MongoAccountStore
 from safebite_agent.profile_store import identity_key
-from safebite_app.styles import inject_styles
+from safebite_app.i18n import language_switch, t, t_error
+from safebite_app.styles import inject_styles, wordmark_html
 
 _LOGO_PATH = Path(__file__).resolve().parent.parent / "assets" / "safebite-logo.png"
-_WORDMARK_PATH = Path(__file__).resolve().parent.parent / "assets" / "safebite-wordmark.png"
 
 
 @st.cache_resource(show_spinner=False)
@@ -64,15 +63,13 @@ def _guest_login_callback() -> None:
 
 def _auth_error() -> None:
     if auth_error := st.session_state.pop("_safebite_auth_error", None):
-        st.error(auth_error)
+        st.error(t_error(auth_error))
 
 
 def _render_centered_wordmark(width: int = 340) -> None:
-    image_data = base64.b64encode(_WORDMARK_PATH.read_bytes()).decode("ascii")
     st.markdown(
-        f'<div style="width:100%;display:flex;justify-content:center;align-items:center">'
-        f'<img src="data:image/png;base64,{image_data}" alt="SafeBite" '
-        f'style="display:block;width:min({width}px,100%);height:auto;margin:0 auto"></div>',
+        '<div style="width:100%;display:flex;justify-content:center;align-items:center">'
+        f"{wordmark_html(width)}</div>",
         unsafe_allow_html=True,
     )
 
@@ -83,20 +80,24 @@ def _render_landing_page() -> None:
         with center:
             _render_centered_wordmark()
             st.markdown(
-                '<div class="landing-eyebrow">FOOD LABELS, MADE CLEAR</div>',
+                f'<div class="landing-eyebrow">{t("FOOD LABELS, MADE CLEAR")}</div>',
                 unsafe_allow_html=True,
             )
             st.markdown(
-                '<div class="landing-copy">Check packaged-food labels against your allergy '
-                "profile, with clear evidence and results.</div>",
+                '<div class="landing-copy">'
+                + t(
+                    "Check packaged-food labels against your allergy profile, "
+                    "with clear evidence and results."
+                )
+                + "</div>",
                 unsafe_allow_html=True,
             )
-            if st.button("Get started", type="primary", width="stretch", key="landing_start"):
+            if st.button(t("Get started"), type="primary", width="stretch", key="landing_start"):
                 st.session_state["_safebite_auth_view"] = "login"
                 st.rerun()
             st.markdown(
                 '<p class="auth-muted" style="text-align:center;margin-top:1rem">'
-                "Save your information by logging in, or continue as guest!</p>",
+                f'{t("Save your information by logging in, or continue as guest!")}</p>',
                 unsafe_allow_html=True,
             )
 
@@ -106,33 +107,37 @@ def _render_login_page(auth_configured: bool) -> None:
         _, center, _ = st.columns([1.1, 1.35, 1.1])
         with center, st.container(border=True, key="auth_card"):
             st.markdown(
-                '<div class="auth-eyebrow">Please enter your details</div>',
+                f'<div class="auth-eyebrow">{t("Please enter your details")}</div>',
                 unsafe_allow_html=True,
             )
-            st.markdown('<div class="auth-title">Welcome back</div>', unsafe_allow_html=True)
+            st.markdown(
+                f'<div class="auth-title">{t("Welcome back")}</div>', unsafe_allow_html=True
+            )
             _auth_error()
             if st.session_state.pop("_safebite_forgot_notice", False):
                 st.info(
-                    "Sorry, but we don't really do that... :/"
-                    "Try Google sign-in or contact the app administrator."
+                    t(
+                        "Sorry, but we don't really do that... :/ "
+                        "Try Google sign-in or contact the app administrator."
+                    )
                 )
 
             with st.form("email_login_form"):
                 st.text_input(
-                    "Email address",
+                    t("Email address"),
                     key="login_email",
-                    placeholder="Email address",
+                    placeholder=t("Email address"),
                     label_visibility="collapsed",
                 )
                 st.text_input(
-                    "Password",
+                    t("Password"),
                     type="password",
                     key="login_password",
-                    placeholder="Password",
+                    placeholder=t("Password"),
                     label_visibility="collapsed",
                 )
                 st.form_submit_button(
-                    "Sign in",
+                    t("Sign in"),
                     type="primary",
                     width="stretch",
                     on_click=_email_login_callback,
@@ -140,30 +145,30 @@ def _render_login_page(auth_configured: bool) -> None:
 
             _, forgot_col = st.columns([1.3, 1])
             with forgot_col:
-                if st.button("Forgot password?", key="forgot_password", type="tertiary"):
+                if st.button(t("Forgot password?"), key="forgot_password", type="tertiary"):
                     st.session_state["_safebite_forgot_notice"] = True
                     st.rerun()
 
             st.markdown(
-                '<div class="auth-muted" style="text-align:center;margin:.6rem 0">or</div>',
+                f'<div class="auth-muted" style="text-align:center;margin:.6rem 0">{t("or")}</div>',
                 unsafe_allow_html=True,
             )
             if not auth_configured:
-                st.info("Google sign-in is not configured yet.")
-            elif st.button("Sign in with Google", width="stretch", key="google_login"):
+                st.info(t("Google sign-in is not configured yet."))
+            elif st.button(t("Sign in with Google"), width="stretch", key="google_login"):
                 st.login()
 
             st.markdown(
                 '<div class="auth-muted" style="text-align:center;margin-top:1.1rem">'
-                "Don’t have an account?</div>",
+                f'{t("Don’t have an account?")}</div>',
                 unsafe_allow_html=True,
             )
-            if st.button("Sign up", width="stretch", key="show_signup"):
+            if st.button(t("Sign up"), width="stretch", key="show_signup"):
                 st.session_state["_safebite_auth_view"] = "signup"
                 st.session_state.pop("_safebite_auth_error", None)
                 st.rerun()
 
-            if st.button("Continue as guest", width="stretch", key="guest_login"):
+            if st.button(t("Continue as guest"), width="stretch", key="guest_login"):
                 _guest_login_callback()
                 st.rerun()
 
@@ -173,41 +178,41 @@ def _render_signup_page() -> None:
         _, center, _ = st.columns([1.1, 1.35, 1.1])
         with center, st.container(border=True, key="auth_card"):
             st.markdown(
-                '<div class="auth-eyebrow">Create your SafeBite account</div>',
+                f'<div class="auth-eyebrow">{t("Create your SafeBite account")}</div>',
                 unsafe_allow_html=True,
             )
-            st.markdown('<div class="auth-title">Sign up</div>', unsafe_allow_html=True)
+            st.markdown(f'<div class="auth-title">{t("Sign up")}</div>', unsafe_allow_html=True)
             _auth_error()
-            st.caption("Use a password with at least 6 characters.")
+            st.caption(t("Use a password with at least 6 characters."))
             with st.form("email_register_form"):
                 st.text_input(
-                    "Email address",
+                    t("Email address"),
                     key="register_email",
-                    placeholder="Email address",
+                    placeholder=t("Email address"),
                     label_visibility="collapsed",
                 )
                 st.text_input(
-                    "Password",
+                    t("Password"),
                     type="password",
                     key="register_password",
-                    placeholder="Password",
+                    placeholder=t("Password"),
                     label_visibility="collapsed",
                 )
                 st.text_input(
-                    "Confirm password",
+                    t("Confirm password"),
                     type="password",
                     key="register_password_confirm",
-                    placeholder="Confirm password",
+                    placeholder=t("Confirm password"),
                     label_visibility="collapsed",
                 )
                 st.form_submit_button(
-                    "Create account",
+                    t("Create account"),
                     type="primary",
                     width="stretch",
                     on_click=_email_register_callback,
                 )
-            st.caption("Don't worry, we won't be asking you to verify email ownership :)")
-            if st.button("Back to sign in", key="back_to_login", type="tertiary"):
+            st.caption(t("Don't worry, we won't be asking you to verify email ownership :)"))
+            if st.button(t("Back to sign in"), key="back_to_login", type="tertiary"):
                 st.session_state["_safebite_auth_view"] = "login"
                 st.session_state.pop("_safebite_auth_error", None)
                 st.rerun()
@@ -234,13 +239,15 @@ def run() -> None:
         try:
             email_account = _account_store().get_account(str(email_account_id))
         except AccountStoreError as exc:
-            st.error(str(exc))
+            st.error(t_error(str(exc)))
             st.stop()
         if email_account is None:
             st.session_state.pop("_safebite_email_account_id", None)
 
     if not guest_id and email_account is None and not google_logged_in:
         auth_view = st.session_state.setdefault("_safebite_auth_view", "landing")
+        with st.container(key="auth_language", horizontal=True, horizontal_alignment="right"):
+            language_switch()
         if auth_view == "landing":
             _render_landing_page()
         elif auth_view == "signup":
@@ -251,7 +258,7 @@ def run() -> None:
 
     if guest_id:
         user_key = f"guest:{guest_id}"
-        user_email = "Guest"
+        user_email = t("Guest")
         auth_method = "guest"
     elif email_account is not None:
         user_key = identity_key("safebite-email-password", email_account.account_id)

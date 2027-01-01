@@ -11,8 +11,8 @@ _POSITIVE_ALLERGY_STATEMENT = re.compile(
     r"i\s+have\s+(?:a\s+|an\s+)?(?:food\s+)?allerg(?:y|ies)\s+(?:to|for|of)|"
     r"i\s+have\s+(?!no\b|not\b)(?:\w+\s+){0,3}allerg(?:y|ies)|"
     r"my\s+allerg(?:y|ies)(?:\s+(?:is|are))?|"
-    r"tenho\s+alergia\s+a|"
-    r"sou\s+al[eé]rgic[oa]\s+a"
+    r"(?<!n[aã]o\s)tenho\s+alergia\s+(?:aos?|às?|as?)|"
+    r"(?<!n[aã]o\s)sou\s+al[eé]rgic[oa]\s+(?:aos?|às?|as?)"
     r")\b",
     re.IGNORECASE,
 )

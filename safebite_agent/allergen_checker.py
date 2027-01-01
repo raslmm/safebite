@@ -2,6 +2,7 @@
 
 import re
 from dataclasses import dataclass
+from typing import Literal
 
 from safebite_agent.allergen_reference import (
     EU_ALLERGEN_CATALOG,
@@ -71,8 +72,8 @@ def _sulphite_threshold(text: str, start: int, end: int) -> str:
     return "above" if value > 10 else "at_or_below"
 
 
-def _localized(label: LabelExtraction, english: str, portuguese: str) -> str:
-    return portuguese if label.language == "pt" else english
+def _localized(language: str, english: str, portuguese: str) -> str:
+    return portuguese if language == "pt" else english
 
 
 def _evidence(
@@ -111,19 +112,27 @@ def _one_evidence_per_allergen(
     return list(selected.values())
 
 
-def check_label(profile: AllergenProfile, label: LabelExtraction) -> RiskAssessment:
+def check_label(
+    profile: AllergenProfile,
+    label: LabelExtraction,
+    *,
+    language: Literal["en", "pt"] | None = None,
+) -> RiskAssessment:
     """Assess reviewed ingredient text; the model never chooses the risk state.
 
     The checker uses whole terms from the deliberately small reference list. It
     does not infer aliases, ingredient derivatives, or allergen absence from
     unlisted terms. Statutory exceptions are surfaced for review, not silently
     applied as legal conclusions.
+
+    ``language`` only sets the language of the explanation; it defaults to the label's.
     """
+    language = language or ("pt" if label.language == "pt" else "en")
     if not profile.selected_allergens:
         return RiskAssessment(
             state="cannot_assess",
             explanation=_localized(
-                label,
+                language,
                 "Select at least one allergen before checking a label.",
                 "Selecione pelo menos um alergénio antes de analisar o rótulo.",
             ),
@@ -133,9 +142,17 @@ def check_label(profile: AllergenProfile, label: LabelExtraction) -> RiskAssessm
         return RiskAssessment(
             state="cannot_assess",
             explanation=(
-                "This label language is not supported."
+                _localized(
+                    language,
+                    "This label language is not supported.",
+                    "O idioma deste rótulo não é suportado.",
+                )
                 if label.language == "unsupported"
-                else "The label language could not be identified."
+                else _localized(
+                    language,
+                    "The label language could not be identified.",
+                    "Não foi possível identificar o idioma do rótulo.",
+                )
             ),
         )
 
@@ -143,7 +160,7 @@ def check_label(profile: AllergenProfile, label: LabelExtraction) -> RiskAssessm
         return RiskAssessment(
             state="cannot_assess",
             explanation=_localized(
-                label,
+                language,
                 "The ingredient text is missing or incomplete; the label cannot be assessed.",
                 "O texto dos ingredientes está em falta ou incompleto; não é possível avaliar o rótulo.",
             ),
@@ -153,7 +170,7 @@ def check_label(profile: AllergenProfile, label: LabelExtraction) -> RiskAssessm
         return RiskAssessment(
             state="cannot_assess",
             explanation=_localized(
-                label,
+                language,
                 "Review the uncertain extracted text before checking the label.",
                 "Reveja o texto extraído assinalado como incerto antes de analisar o rótulo.",
             ),
@@ -220,35 +237,35 @@ def check_label(profile: AllergenProfile, label: LabelExtraction) -> RiskAssessm
     if not label.human_reviewed and (label.uncertain_fields or label.uncertain_terms):
         state: RiskState = "cannot_assess"
         explanation = _localized(
-            label,
+            language,
             "Review the uncertain extracted text before relying on this assessment.",
             "Reveja o texto extraído assinalado como incerto antes de utilizar esta avaliação.",
         )
     elif not label.is_complete:
         state = "cannot_assess"
         explanation = _localized(
-            label,
+            language,
             "The label text is incomplete, so the whole label cannot be assessed.",
             "O texto do rótulo está incompleto, por isso não é possível avaliar o rótulo completo.",
         )
     elif has_direct_match:
         state = "risk_found"
         explanation = _localized(
-            label,
+            language,
             "A selected allergen matched readable ingredient or contains text. Review the evidence and any listed exceptions.",
             "Foi encontrado um alergénio selecionado nos ingredientes ou na declaração «contém». Reveja a evidência e as exceções indicadas.",
         )
     elif has_possible_match:
         state = "possible_risk"
         explanation = _localized(
-            label,
+            language,
             "A possible allergen match or unresolved condition needs your attention.",
             "Existe uma possível correspondência ou condição por esclarecer que requer atenção.",
         )
     else:
         state = "no_match_found_in_readable_text"
         explanation = _localized(
-            label,
+            language,
             "No selected allergen matched the readable text. This is not a safety guarantee.",
             "Não foi encontrado um alergénio selecionado no texto legível. Isto não garante que o produto seja seguro.",
         )

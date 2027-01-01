@@ -1,6 +1,6 @@
 """Tool declarations and the single Python dispatch gateway."""
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
@@ -43,6 +43,7 @@ def run_tool(
     *,
     active_profile: AllergenProfile,
     reviewed_label: LabelExtraction,
+    language: Literal["en", "pt"] | None = None,
 ) -> ToolResult:
     """Validate and dispatch one model-requested tool through the allowlisted gateway."""
     handler = TOOL_HANDLERS.get(name)
@@ -54,7 +55,7 @@ def run_tool(
     except (TypeError, ValueError, ValidationError):
         return ToolResult(outcome="error", message="The tool request had invalid arguments.")
 
-    assessment = check_label(active_profile, reviewed_label)
+    assessment = check_label(active_profile, reviewed_label, language=language)
     outcome: RiskState = assessment.state
     return ToolResult(
         outcome="needs_input" if outcome == "cannot_assess" else "ok",
