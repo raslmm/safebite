@@ -124,8 +124,29 @@
   font-weight: 600;
 }
 .st-key-account_panel {
-  min-width: 15rem;
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+  padding: 0.1rem;
 }
+/* Streamlit renders st.popover as a role=dialog wrapper. Constrain that wrapper as well as our
+ * keyed content, otherwise the generated large default width wins. */
+[role="dialog"]:has(.st-key-account_panel) {
+  box-sizing: border-box;
+  width: 18.5rem !important;
+  min-width: 0 !important;
+  max-width: calc(100vw - 1rem) !important;
+  padding: 0.5rem !important;
+}
+.st-key-account_panel button {
+  min-height: 2rem;
+  padding-top: 0.2rem;
+  padding-bottom: 0.2rem;
+}
+.st-key-account_panel[data-testid="stVerticalBlock"],
+.st-key-account_panel [data-testid="stVerticalBlock"] { gap: 0.25rem; }
+.st-key-account_panel .sb-user { padding-top: 0.1rem; padding-bottom: 0.3rem; }
+.st-key-account_panel hr { margin: 0.35rem 0; }
 .st-key-account_panel button :is(div, span) {
   justify-content: flex-start;
   text-align: left;
@@ -244,13 +265,19 @@
 .st-key-chat_bar:focus-within {
   border-color: color-mix(in srgb, var(--sb-teal) 65%, transparent);
 }
+.st-key-chat_bar button,
+.st-key-account_bar button,
+.st-key-selected_scan_chip button {
+  transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease,
+    opacity 180ms ease, transform 180ms ease, box-shadow 180ms ease;
+}
 .st-key-chat_bar [data-testid="stHorizontalBlock"] {
   gap: 0.15rem;
 }
-.st-key-chat_bar [data-testid="stColumn"]:first-child {
+.st-key-chat_bar [data-testid="stColumn"]:is(:nth-child(1), :nth-child(2)) {
   flex: 0 0 auto !important;
-  width: auto !important;
-  min-width: 0 !important;
+  width: 2.4rem !important;
+  min-width: 2.4rem !important;
 }
 /* The chat input's own box blends into the bar. */
 .st-key-chat_bar [data-testid="stChatInput"] > div {
@@ -260,24 +287,145 @@
 }
 /* Pull the chat input left so the camera and + icons sit evenly spaced, like one toolbar. */
 .st-key-chat_bar [data-testid="stColumn"]:last-child {
-  margin-left: -0.75rem;
+  flex: 1 1 auto !important;
+  width: auto !important;
+  min-width: 0 !important;
+  margin-left: 0;
 }
-.st-key-camera_open {
+.st-key-camera_open,
+.st-key-manual_label_open {
   margin-left: 0.2rem;
 }
-.st-key-camera_open button {
+.st-key-camera_open button,
+.st-key-manual_label_open button {
   height: 2.4rem;
-  width: 2.4rem;
+  width: 2.4rem !important;
+  max-width: 2.4rem !important;
   min-height: 0;
   padding: 0;
   border: none;
   border-radius: 50%;
   background: transparent;
+  box-shadow: none;
 }
 .st-key-camera_open button:hover,
-.st-key-camera_open button:focus-visible {
+.st-key-camera_open button:focus-visible,
+.st-key-manual_label_open button:hover,
+.st-key-manual_label_open button:focus-visible {
   background: color-mix(in srgb, var(--sb-teal) 22%, transparent);
   color: inherit;
+}
+
+/* ---------- Scan review modal and active saved-label chip ---------- */
+div[data-baseweb="modal"] > div:first-child {
+  background: color-mix(in srgb, #09121c 42%, transparent);
+  backdrop-filter: blur(10px);
+  animation: sb-modal-backdrop 220ms ease both;
+}
+div[data-baseweb="modal"] > div:last-child {
+  border: 1px solid color-mix(in srgb, var(--sb-teal) 32%, var(--sb-line));
+  border-radius: 1.25rem;
+  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.38);
+  animation: sb-modal-in 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+section[role="dialog"] {
+  border: 1px solid color-mix(in srgb, var(--sb-teal) 32%, var(--sb-line));
+  border-radius: 1.25rem;
+  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.38);
+}
+/* Manual entry is intentionally compact: it has no camera preview and should fit above the
+ * fold, while the photo-review dialog keeps the wider reading area for extracted text. */
+section[role="dialog"]:has(.st-key-manual_label_review) {
+  box-sizing: border-box;
+  width: 100% !important;
+  max-width: calc(100vw - 2rem) !important;
+  max-height: calc(100dvh - 2rem);
+  overflow-y: auto;
+}
+/* The section sits inside a generated shell that keeps the default large width. Resize that shell
+ * too, otherwise a wide empty panel remains around the compact form. */
+div:has(> section[role="dialog"] .st-key-manual_label_review) {
+  box-sizing: border-box;
+  width: min(64rem, calc(100vw - 2rem)) !important;
+  max-width: calc(100vw - 2rem) !important;
+}
+.st-key-manual_label_review {
+  padding: 0.05rem 0.15rem;
+}
+.st-key-manual_label_review [data-testid="stVerticalBlock"] {
+  gap: 0.45rem;
+}
+.st-key-manual_label_review h3 {
+  margin-top: 0.15rem;
+  margin-bottom: 0.2rem;
+}
+.st-key-manual_label_review [data-testid="stCaptionContainer"] {
+  margin-top: -0.15rem;
+  margin-bottom: 0.15rem;
+  font-size: 0.82rem;
+  line-height: 1.25;
+}
+.st-key-selected_scan_chip {
+  display: flex;
+  align-items: center;
+  gap: 0.2rem;
+  margin: 0.15rem 0 0.35rem;
+  padding: 0.2rem 0.3rem 0.2rem 0.55rem;
+  border: 1px solid color-mix(in srgb, var(--sb-teal) 38%, var(--sb-line));
+  border-radius: 0.85rem;
+  background: color-mix(in srgb, var(--sb-teal) 10%, var(--sb-surface));
+  animation: sb-chip-in 220ms ease both;
+}
+.sb-scan-chip {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 0.45rem;
+  font-size: 0.84rem;
+  font-weight: 650;
+  overflow: hidden;
+}
+.sb-scan-chip > span:nth-child(2) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sb-scan-chip__icon {
+  color: var(--sb-teal);
+  font-size: 1rem;
+}
+.sb-scan-chip__meta {
+  flex: 0 0 auto;
+  color: color-mix(in srgb, currentColor 58%, transparent);
+  font-size: 0.72rem;
+  font-weight: 500;
+}
+.st-key-selected_scan_chip button {
+  opacity: 0;
+  border: none;
+  background: transparent;
+  color: color-mix(in srgb, currentColor 64%, transparent);
+}
+.st-key-selected_scan_chip:hover button,
+.st-key-selected_scan_chip:focus-within button {
+  opacity: 1;
+}
+.st-key-selected_scan_chip button:hover {
+  color: var(--sb-risk);
+  background: color-mix(in srgb, var(--sb-risk) 14%, transparent);
+  transform: scale(1.05);
+}
+@keyframes sb-modal-backdrop {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes sb-modal-in {
+  from { opacity: 0; transform: translateY(0.8rem) scale(0.975); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes sb-chip-in {
+  from { opacity: 0; transform: translateY(0.25rem); }
+  to { opacity: 1; transform: translateY(0); }
 }
 
 /* ---------- Chips (reusable) ---------- */

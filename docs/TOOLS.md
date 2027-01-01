@@ -91,3 +91,9 @@ Example:
 Profile changes are scoped to the current authenticated user or guest session. Destructive changes
 never execute from model output alone: the application shows a separate confirmation action and
 revalidates the profile before applying it.
+
+## `select_label`
+
+Selects a saved, reviewed label for the current check. The model can refer to an item by its saved
+name, displayed number, `last`, `latest`, or `current`. The application resolves the reference
+against the current user's saved history and then `check_label` uses the selected text.

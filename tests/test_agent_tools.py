@@ -1,11 +1,12 @@
 """Offline tests for the SafeBite tool gateway and bounded agent loop."""
 
+from datetime import UTC, datetime
 from typing import Any
 
 from safebite_agent.agent import ask
 from safebite_agent.llm import FunctionCall, ModelTurn
 from safebite_agent.product_scanner import ProductScan
-from safebite_agent.profile_store import StoredAllergyProfile
+from safebite_agent.profile_store import StoredAllergyProfile, StoredGood
 from safebite_agent.schemas import AllergenId, AllergenProfile, LabelExtraction
 from safebite_agent.tools import (
     TOOL_DECLARATIONS,
@@ -231,3 +232,44 @@ def test_extract_label_tool_uses_application_image_and_requires_review(monkeypat
     assert context.reviewed_label.human_reviewed is False
     assert context.reviewed_label.language == "en"
     assert context.pending_image_bytes is None
+
+
+def test_select_label_tool_resolves_last_saved_item() -> None:
+    goods = [
+        StoredGood(
+            "new",
+            "Saved Product 2",
+            "",
+            "Sugar, peanuts",
+            "",
+            "",
+            "en",
+            "photo scan",
+            datetime.now(UTC),
+        ),
+        StoredGood(
+            "old",
+            "Saved Product 1",
+            "",
+            "Sugar, milk",
+            "",
+            "",
+            "en",
+            "photo scan",
+            datetime.now(UTC),
+        ),
+    ]
+    context = ToolContext(active_profile=sample_profile(), saved_goods=goods)
+
+    result = run_tool(
+        "select_label",
+        {"reference": "last"},
+        active_profile=context.active_profile,
+        reviewed_label=None,
+        context=context,
+    )
+
+    assert result.outcome == "ok"
+    assert context.selected_good_id == "new"
+    assert context.reviewed_label is not None
+    assert context.reviewed_label.ingredients_text == "Sugar, peanuts"
