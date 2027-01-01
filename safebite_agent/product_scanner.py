@@ -8,6 +8,7 @@ from google import genai
 from pydantic import BaseModel, ConfigDict, Field
 
 from safebite_agent import config
+from safebite_agent.schemas import NutritionFacts
 
 MAX_IMAGE_BYTES = 3 * 1024 * 1024
 
@@ -38,6 +39,13 @@ class ProductScan(BaseModel):
     )
     may_contain_text_pt: str = Field(
         description="Portuguese may-contain statement copied as printed, or empty string"
+    )
+    nutrition_per_100: NutritionFacts | None = Field(
+        default=None,
+        description=(
+            "Values from the printed nutrition table's per 100 g or per 100 ml column only, "
+            "as numbers in kcal or grams. Null for any value not printed; null if no table."
+        ),
     )
     uncertain_fields: list[str] = Field(
         description="Fields that are blurry, cropped, partly hidden, or uncertain"
@@ -87,7 +95,10 @@ When both English and Portuguese are present, preserve both separately; the appl
 English first and Portuguese only when no English wording exists. Never translate text. Do not infer
 hidden or missing text and do not assess whether the food is safe. If a field or language version is
 absent, return an empty string. Put blurry, cropped, obscured, or uncertain field names in
-uncertain_fields. Capture a visible product name and any visible alphanumeric product/batch code.
+uncertain_fields. If a nutrition table is printed, copy only its per 100 g / per 100 ml column into
+nutrition_per_100 (energy in kcal, other values in grams, salt not sodium); never use per-portion
+values and leave unprinted values null. Capture a visible product name and any visible
+alphanumeric product/batch code.
 This output will be shown to a person for review before use."""
     try:
         client = genai.Client(api_key=config.GOOGLE_API_KEY)
@@ -107,7 +118,7 @@ This output will be shown to a person for review before use."""
                 "schema": ProductScan.model_json_schema(),
             },
         )
-    except Exception as exc:  # Provider SDKs expose multiple transport exception types.
+    except Exception as exc: 
         raise ProductScanError(
             "Could not read the label image. Check the model API settings and retry."
         ) from exc
