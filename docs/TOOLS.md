@@ -1,4 +1,9 @@
-# Tool Contract: `check_label`
+# SafeBite Tool Contracts
+
+SafeBite exposes a small allowlisted tool set. The model can request tools, but Python validates
+arguments and remains authoritative over risk decisions and user data changes.
+
+## `check_label`
 
 ## Purpose
 
@@ -38,3 +43,51 @@ change the profile or replace the text being checked.
   "arguments": {}
 }
 ```
+
+## `extract_label`
+
+Reads the pending JPG, JPEG, or PNG photo supplied by the current application session. It returns
+structured English/Portuguese candidate text, product details, and uncertainty fields. The model
+cannot provide a different image or invent missing text. The extracted text is staged for review;
+it is not assessed until the user reviews and saves it.
+
+```json
+{
+  "name": "extract_label",
+  "arguments": {}
+}
+```
+
+## `manage_profile`
+
+Reads and changes the current user's allergy profiles. The `profile` argument accepts a displayed
+profile number or exact profile name; Python resolves it against the authenticated session rather
+than trusting a model-supplied database identifier.
+
+Supported operations:
+
+- `list` — return profile names, selected allergen IDs, and the active profile.
+- `select` — choose an existing profile.
+- `create` — create and select a named profile with one or more allergen IDs.
+- `rename` — rename an existing profile.
+- `add_allergens` — add one or more allergen groups to a profile.
+- `remove_allergens` — prepare a removal request, which the UI must confirm.
+- `delete` — prepare a profile deletion, which the UI must confirm.
+
+Example:
+
+```json
+{
+  "name": "manage_profile",
+  "arguments": {
+    "operation": "create",
+    "name": "School",
+    "allergens": ["milk", "fish"],
+    "preferred_language": "en"
+  }
+}
+```
+
+Profile changes are scoped to the current authenticated user or guest session. Destructive changes
+never execute from model output alone: the application shows a separate confirmation action and
+revalidates the profile before applying it.

@@ -18,6 +18,8 @@
 - Sign in with Google or email/password, or try the app as a guest.
 - Capture or upload a package photo, review the extracted label text, and check it against your profile.
 - Offer a confirmed profile addition when a user clearly states an allergy in chat.
+- Answer short in-scope questions about SafeBite and manage allergy profiles from chat, including
+  creating profiles and adding allergens; removals and deletions require confirmation.
 - Optionally save allergy selections and reviewed scanned goods to your account.
 
 Scanned label text must be reviewed before assessment. Uploaded photos are sent to the configured Gemini model for text extraction and are not stored. Saved product history stores product details and reviewed label text only after the user opts in. A “no match” result is not a guarantee that a product is safe; always verify the package.

@@ -1,7 +1,6 @@
 """Image-to-label text extraction for review in the SafeBite app."""
 
 import base64
-import json
 from io import BytesIO
 
 from google import genai

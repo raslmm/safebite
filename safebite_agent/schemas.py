@@ -3,7 +3,7 @@
 from enum import StrEnum
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class Contract(BaseModel):
@@ -144,3 +144,4 @@ class ToolResult(Contract):
     outcome: ToolOutcome
     message: str
     assessment: RiskAssessment | None = None
+    data: dict[str, object] = Field(default_factory=dict)

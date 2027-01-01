@@ -9,7 +9,7 @@ from streamlit.errors import StreamlitSecretNotFoundError
 from safebite_agent.config import MONGODB_DATABASE, MONGODB_URI
 from safebite_agent.email_auth import AccountStoreError, EmailAccount, MongoAccountStore
 from safebite_agent.profile_store import identity_key
-from safebite_app.i18n import language_switch, t, t_error
+from safebite_app.pt_version import language_switch, t, t_error
 from safebite_app.styles import inject_styles, wordmark_html
 
 _LOGO_PATH = Path(__file__).resolve().parent.parent / "assets" / "safebite-logo.png"

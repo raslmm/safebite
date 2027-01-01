@@ -4,8 +4,16 @@ from typing import Any
 
 from safebite_agent.agent import ask
 from safebite_agent.llm import FunctionCall, ModelTurn
+from safebite_agent.product_scanner import ProductScan
+from safebite_agent.profile_store import StoredAllergyProfile
 from safebite_agent.schemas import AllergenId, AllergenProfile, LabelExtraction
-from safebite_agent.tools import TOOL_DECLARATIONS, run_tool
+from safebite_agent.tools import (
+    TOOL_DECLARATIONS,
+    ProfileChangeRequest,
+    ToolContext,
+    apply_profile_change,
+    run_tool,
+)
 
 
 def sample_profile() -> AllergenProfile:
@@ -106,3 +114,120 @@ def test_agent_caps_repeated_tool_calls() -> None:
     assert turn.outcome == "round_limit"
     assert len(turn.tool_results) == 2
     assert len(model.requests) == 2
+
+
+def profile_set() -> list[StoredAllergyProfile]:
+    return [
+        StoredAllergyProfile(
+            "profile-1",
+            "Family",
+            AllergenProfile(selected_allergens=[AllergenId.MILK]),
+            "en",
+        )
+    ]
+
+
+def test_manage_profile_adds_allergen_by_profile_number() -> None:
+    profiles = profile_set()
+    context = ToolContext(
+        active_profile=profiles[0].allergens,
+        profiles=profiles,
+        active_profile_id="profile-1",
+    )
+
+    result = run_tool(
+        "manage_profile",
+        {"operation": "add_allergens", "profile": "profile 1", "allergens": ["peanuts"]},
+        active_profile=context.active_profile,
+        reviewed_label=None,
+        context=context,
+    )
+
+    assert result.outcome == "ok"
+    assert context.active_profile.selected_allergens == [AllergenId.MILK, AllergenId.PEANUTS]
+
+
+def test_manage_profile_creates_and_selects_profile() -> None:
+    context = ToolContext(active_profile=AllergenProfile(selected_allergens=[]), profiles=[])
+
+    result = run_tool(
+        "manage_profile",
+        {
+            "operation": "create",
+            "name": "School",
+            "allergens": ["milk", "fish"],
+            "preferred_language": "pt",
+        },
+        active_profile=context.active_profile,
+        reviewed_label=None,
+        context=context,
+    )
+
+    assert result.outcome == "ok"
+    assert len(context.profiles) == 1
+    assert context.active_profile_id == context.profiles[0].profile_id
+    assert context.profiles[0].preferred_language == "pt"
+
+
+def test_manage_profile_removal_waits_for_confirmation() -> None:
+    profiles = profile_set()
+    context = ToolContext(
+        active_profile=profiles[0].allergens,
+        profiles=profiles,
+        active_profile_id="profile-1",
+    )
+
+    result = run_tool(
+        "manage_profile",
+        {"operation": "remove_allergens", "profile": "1", "allergens": ["milk"]},
+        active_profile=context.active_profile,
+        reviewed_label=None,
+        context=context,
+    )
+
+    assert result.outcome == "needs_input"
+    assert context.pending_profile_change is not None
+    assert context.profiles == profiles
+
+
+def test_confirmed_profile_deletion_is_applied_by_application_code() -> None:
+    profiles = profile_set()
+    request = ProfileChangeRequest("delete", "profile-1", "Family")
+
+    updated, active_id = apply_profile_change(profiles, "profile-1", request)
+
+    assert updated == []
+    assert active_id is None
+
+
+def test_extract_label_tool_uses_application_image_and_requires_review(monkeypatch: Any) -> None:
+    scan = ProductScan(
+        product_name="Test bar",
+        product_code="123",
+        ingredients_text_en="Sugar, peanuts",
+        ingredients_text_pt="Açúcar, amendoins",
+        contains_text_en="Contains peanuts",
+        contains_text_pt="Contém amendoins",
+        may_contain_text_en="",
+        may_contain_text_pt="",
+        uncertain_fields=[],
+    )
+    monkeypatch.setattr("safebite_agent.tools.extract_label_from_image", lambda _: scan)
+    context = ToolContext(
+        active_profile=sample_profile(),
+        pending_image_bytes=b"image",
+    )
+
+    result = run_tool(
+        "extract_label",
+        {},
+        active_profile=context.active_profile,
+        reviewed_label=None,
+        context=context,
+    )
+
+    assert result.outcome == "ok"
+    assert context.reviewed_label is not None
+    assert context.reviewed_label.human_reviewed is False
+    assert context.reviewed_label.language == "en"
+    assert context.pending_image_bytes is None

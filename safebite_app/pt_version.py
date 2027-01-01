@@ -7,7 +7,7 @@ the site is in Portuguese. ``tests/test_i18n.py`` fails if a string is missing f
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, Literal, cast
 
 import streamlit as st
 
@@ -327,6 +327,9 @@ _PT = {
         "Digitalize um rótulo com a câmara. Também pode anexar uma fotografia com +."
     ),
     "Ask SafeBite to check this label": "Peça à SafeBite para verificar este rótulo",
+    "Please read this label and tell me what you found.": (
+        "Leia este rótulo e diga-me o que encontrou."
+    ),
     "I noticed a new allergy. Would you like to add it to the active profile?": (
         "Reparei numa nova alergia. Quer adicioná-la ao perfil ativo?"
     ),
@@ -336,6 +339,19 @@ _PT = {
     "Add {allergens} to the active profile?": "Adicionar {allergens} ao perfil ativo?",
     "Yes, add": "Sim, adicionar",
     "No, keep unchanged": "Não, manter como está",
+    "Confirm deleting the profile **{profile}**?": (
+        "Confirma a eliminação do perfil **{profile}**?"
+    ),
+    "Confirm removing {allergens} from **{profile}**?": (
+        "Confirma a remoção de {allergens} do perfil **{profile}**?"
+    ),
+    "Successfully removed {allergens} from **{profile}**.": (
+        "{allergens} removido(s) com sucesso do perfil **{profile}**."
+    ),
+    "Successfully deleted profile **{profile}**.": (
+        "O perfil **{profile}** foi eliminado com sucesso."
+    ),
+    "Yes, confirm": "Sim, confirmar",
     # Agent and model errors (safebite_agent/agent.py and llm.py)
     "An unexpected model error occurred. Please try again.": (
         "Ocorreu um erro inesperado no modelo. Tente novamente."
@@ -398,14 +414,14 @@ _PT = {
 }
 
 
-def current_language() -> str:
+def current_language() -> Literal["en", "pt"]:
     """Return the site language: this session's choice, else the one remembered in the cookie."""
     if st.session_state.get("language") not in LANGUAGES:
         remembered = st.context.cookies.get(_COOKIE)
         st.session_state["language"] = (
             remembered if remembered in LANGUAGES else DEFAULT_LANGUAGE
         )
-    return str(st.session_state["language"])
+    return cast(Literal["en", "pt"], str(st.session_state["language"]))
 
 
 def t(text: str, *, language: str | None = None, **values: Any) -> str:

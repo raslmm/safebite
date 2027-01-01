@@ -1,0 +1,1 @@
+"""SafeBite Streamlit application package."""
