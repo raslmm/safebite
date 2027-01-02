@@ -1,4 +1,8 @@
-"""Deterministic per-100 g nutrition comparison. The model never decides these levels."""
+"""Deterministic per-100 g nutrition comparison.
+
+The values may be AI estimates made from the ingredient list (``NutritionFacts.is_estimate``), but
+the levels and limit checks are always decided here in Python, never by the model.
+"""
 
 from safebite_agent.schemas import (
     NutrientComparison,
@@ -33,6 +37,18 @@ _LIMIT_FIELDS: dict[NutrientId, str] = {
 }
 
 
+_DISPLAY: dict[NutrientId, str] = {
+    NutrientId.ENERGY_KCAL: "energy",
+    NutrientId.FAT: "fat",
+    NutrientId.SATURATED_FAT: "saturates",
+    NutrientId.CARBOHYDRATE: "carbohydrate",
+    NutrientId.SUGARS: "sugars",
+    NutrientId.FIBRE: "fibre",
+    NutrientId.PROTEIN: "protein",
+    NutrientId.SALT: "salt",
+}
+
+
 def _level(value: float, thresholds: tuple[float, float]) -> NutrientLevel:
     low_max, high_min = thresholds
     if value <= low_max:
@@ -49,7 +65,7 @@ def compare_nutrition(
     if facts is None or not facts.has_values():
         return NutritionComparison(
             state="no_nutrition_data",
-            explanation="No reviewed per-100 g nutrition values are available for this label.",
+            explanation="SafeBite could not estimate nutrition values for this label.",
         )
 
     thresholds = DRINK_THRESHOLDS if facts.basis == "per_100ml" else FOOD_THRESHOLDS
@@ -71,14 +87,15 @@ def compare_nutrition(
         )
 
     state: NutritionState
-    over = [row.nutrient.value for row in rows if row.over_user_limit]
+    over = [_DISPLAY[row.nutrient] for row in rows if row.over_user_limit]
+    values_word = "estimated values" if facts.is_estimate else "values"
     if over:
         state = "over_user_limit"
-        explanation = "Above your limit per 100: " + ", ".join(over) + "."
+        explanation = f"The {values_word} are above your limit for: " + ", ".join(over) + "."
     else:
         state = "within_user_limits" if limits and limits.has_limits() else "no_user_limits"
         explanation = (
-            "Within your limits for the values on the label."
+            f"The {values_word} are within your limits."
             if state == "within_user_limits"
             else "No nutrition limits are set on this profile; showing reference levels only."
         )
@@ -88,4 +105,6 @@ def compare_nutrition(
         nutrients=rows,
         explanation=explanation,
         source_id=FOP_SOURCE_ID,
+        estimated=facts.is_estimate,
+        estimate_confidence=facts.estimate_confidence,
     )
