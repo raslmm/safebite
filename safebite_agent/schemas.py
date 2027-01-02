@@ -27,9 +27,11 @@ NutritionBasis = Literal["per_100g", "per_100ml"]
 
 
 class NutritionFacts(Contract):
-    """Per-100 g (or 100 ml) values copied from the label's nutrition table, after review."""
+    """Per-100 g (or 100 ml) values. ``is_estimate`` marks AI estimates made from ingredients."""
 
     basis: NutritionBasis = "per_100g"
+    is_estimate: bool = False
+    estimate_confidence: Literal["low", "medium", "high"] | None = None
     energy_kcal: float | None = Field(default=None, ge=0, le=900)
     fat_g: float | None = Field(default=None, ge=0, le=100)
     saturated_fat_g: float | None = Field(default=None, ge=0, le=100)
@@ -86,6 +88,8 @@ class NutritionComparison(Contract):
     nutrients: list[NutrientComparison] = []
     explanation: str
     source_id: str | None = None
+    estimated: bool = False
+    estimate_confidence: Literal["low", "medium", "high"] | None = None
 
 
 class AllergenId(StrEnum):
