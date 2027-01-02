@@ -378,7 +378,7 @@ class MongoProfileStore:
         may_contain_text: str,
         language: str,
         source: str,
-    ) -> None:
+    ) -> str:
         """Save reviewed label text, not the uploaded image, to one user's history."""
         now = datetime.now(UTC)
         code = product_code.strip()
@@ -404,6 +404,7 @@ class MongoProfileStore:
             )
         except PyMongoError:
             raise ProfileStoreError("Could not save this scanned good to your profile.") from None
+        return good_id
 
     def delete_scanned_good(self, user_key: str, good_id: str) -> None:
         try:

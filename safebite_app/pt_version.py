@@ -1,7 +1,7 @@
 """Website language (English / European Portuguese): translations and the language switch.
 
 English text is the key, so the code stays readable: ``t("Sign in")`` returns "Iniciar sessão" when
-the site is in Portuguese. ``tests/test_i18n.py`` fails if a string is missing from ``_PT``.
+the site is in Portuguese. ``tests/test_pt_version.py`` fails if a string is missing from ``_PT``.
 """
 
 from __future__ import annotations
@@ -314,6 +314,27 @@ _PT = {
         "rótulo manualmente."
     ),
     "Enter label manually": "Introduzir rótulo manualmente",
+    "Enter a label manually": "Introduzir um rótulo manualmente",
+    "Review scanned product": "Rever produto digitalizado",
+    "Review the extracted text carefully. SafeBite will save this product to your scanning history when you confirm it. You can delete it later from history.": (
+        "Reveja cuidadosamente o texto extraído. A SafeBite guardará este produto no seu histórico "
+        "quando o confirmar. Pode eliminá-lo mais tarde no histórico."
+    ),
+    "Rename this item to keep it organised and find it quickly later.": (
+        "Altere o nome para manter a organização e o encontrar rapidamente mais tarde."
+    ),
+    "Save reviewed product": "Guardar produto revisto",
+    "Confirm that you reviewed the complete package label first.": (
+        "Confirme primeiro que reviu o rótulo completo da embalagem."
+    ),
+    "Enter the full ingredient list before saving.": (
+        "Introduza a lista completa de ingredientes antes de guardar."
+    ),
+    "Saved {product} to scanning history.": (
+        "{product} foi guardado no histórico de digitalizações."
+    ),
+    "Remove this label from the chat": "Remover este rótulo da conversa",
+    "saved label": "rótulo guardado",
     "Some extracted text may be unclear. Review and correct it before use.": (
         "Parte do texto extraído pode não estar clara. Reveja-o e corrija-o antes de o usar."
     ),

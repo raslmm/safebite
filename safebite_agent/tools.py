@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from safebite_agent.allergen_checker import check_label
 from safebite_agent.product_scanner import ProductScan, ProductScanError, extract_label_from_image
-from safebite_agent.profile_store import StoredAllergyProfile
+from safebite_agent.profile_store import StoredAllergyProfile, StoredGood
 from safebite_agent.schemas import (
     AllergenId,
     AllergenProfile,
@@ -20,6 +20,7 @@ from safebite_agent.schemas import (
 CHECK_LABEL_NAME = "check_label"
 EXTRACT_LABEL_NAME = "extract_label"
 MANAGE_PROFILE_NAME = "manage_profile"
+SELECT_LABEL_NAME = "select_label"
 
 ProfileOperation = Literal[
     "list",
@@ -76,6 +77,8 @@ class ToolContext:
     pending_image_bytes: bytes | None = None
     extracted_scan: ProductScan | None = None
     pending_profile_change: ProfileChangeRequest | None = None
+    saved_goods: list[StoredGood] = field(default_factory=list)
+    selected_good_id: str | None = None
 
 
 class CheckLabelArguments(BaseModel):
@@ -100,6 +103,14 @@ class ManageProfileArguments(BaseModel):
     name: str = ""
     allergens: list[AllergenId] = Field(default_factory=list)
     preferred_language: Literal["en", "pt"] = "en"
+
+
+class SelectLabelArguments(BaseModel):
+    """Select one saved, reviewed label for the current check."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    reference: str = "last"
 
 
 TOOL_DECLARATIONS: list[dict[str, Any]] = [
@@ -134,12 +145,23 @@ TOOL_DECLARATIONS: list[dict[str, Any]] = [
         ),
         "parameters": ManageProfileArguments.model_json_schema(),
     },
+    {
+        "type": "function",
+        "name": SELECT_LABEL_NAME,
+        "description": (
+            "Select a saved reviewed label before checking it. Use the saved item's name, its "
+            "number, 'last', or 'current'. If the user says only 'check' and no label is active, "
+            "select the most recent saved item."
+        ),
+        "parameters": SelectLabelArguments.model_json_schema(),
+    },
 ]
 
 TOOL_HANDLERS: dict[str, type[BaseModel]] = {
     CHECK_LABEL_NAME: CheckLabelArguments,
     EXTRACT_LABEL_NAME: ExtractLabelArguments,
     MANAGE_PROFILE_NAME: ManageProfileArguments,
+    SELECT_LABEL_NAME: SelectLabelArguments,
 }
 
 
@@ -362,6 +384,49 @@ def _extract_label(context: ToolContext) -> ToolResult:
     )
 
 
+def _select_label(arguments: SelectLabelArguments, context: ToolContext) -> ToolResult:
+    if not context.saved_goods:
+        return ToolResult(outcome="needs_input", message="There are no saved labels to check yet.")
+    reference = arguments.reference.strip().casefold()
+    normalized = reference.removeprefix("item ").removeprefix("label ").removeprefix("scan ").strip()
+    target: StoredGood | None = None
+    if normalized in {"", "last", "latest", "most recent", "current"}:
+        target = context.saved_goods[0]
+    elif normalized.isdigit():
+        index = int(normalized) - 1
+        if 0 <= index < len(context.saved_goods):
+            target = context.saved_goods[index]
+    else:
+        exact = [item for item in context.saved_goods if item.name.casefold() == normalized]
+        partial = [item for item in context.saved_goods if normalized in item.name.casefold()]
+        target = (exact or partial)[0] if exact or partial else None
+    if target is None:
+        names = ", ".join(item.name for item in context.saved_goods[:5])
+        return ToolResult(
+            outcome="needs_input",
+            message=f'I could not find that saved label. Available items include: {names}.',
+        )
+    label_language = cast(
+        Literal["pt", "en", "unsupported", "unknown"],
+        target.language if target.language in {"en", "pt"} else "unknown",
+    )
+    context.reviewed_label = LabelExtraction(
+        language=label_language,
+        ingredients_text=target.ingredients_text or None,
+        contains_text=target.contains_text or None,
+        may_contain_text=target.may_contain_text or None,
+        uncertain_fields=[],
+        is_complete=bool(target.ingredients_text.strip()),
+        human_reviewed=True,
+    )
+    context.selected_good_id = target.good_id
+    return ToolResult(
+        outcome="ok",
+        message=f'Selected the saved label "{target.name}".',
+        data={"selected_good_id": target.good_id, "selected_name": target.name},
+    )
+
+
 def run_tool(
     name: str,
     arguments: Any,
@@ -386,6 +451,8 @@ def run_tool(
         return _extract_label(context)
     if name == MANAGE_PROFILE_NAME:
         return _manage_profile(ManageProfileArguments.model_validate(arguments), context)
+    if name == SELECT_LABEL_NAME:
+        return _select_label(SelectLabelArguments.model_validate(arguments), context)
     if context.reviewed_label is None:
         return ToolResult(
             outcome="needs_input", message="Add and review a food label before checking it."

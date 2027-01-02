@@ -20,7 +20,8 @@
 - Offer a confirmed profile addition when a user clearly states an allergy in chat.
 - Answer short in-scope questions about SafeBite and manage allergy profiles from chat, including
   creating profiles and adding allergens; removals and deletions require confirmation.
-- Optionally save allergy selections and reviewed scanned goods to your account.
+- Save allergy selections to your account and automatically add reviewed scanned goods to history;
+  saved goods can be deleted later.
 
 Scanned label text must be reviewed before assessment. Uploaded photos are sent to the configured Gemini model for text extraction and are not stored. Saved product history stores product details and reviewed label text only after the user opts in. A “no match” result is not a guarantee that a product is safe; always verify the package.
 

@@ -26,6 +26,7 @@ from safebite_agent.schemas import (
     AllergenProfile,
     AllergenReference,
     LabelExtraction,
+    LabelLanguage,
     RiskAssessment,
 )
 from safebite_agent.tools import ProfileChangeRequest, ToolContext, apply_profile_change
@@ -104,9 +105,6 @@ def _camera_dialog_body() -> None:
     )
     if photo is not None:
         st.session_state["pending_scan_image_bytes"] = photo.getvalue()
-        st.session_state["pending_chat_text"] = t(
-            "Please read this label and tell me what you found."
-        )
         st.rerun()
 
 
@@ -209,9 +207,18 @@ def _account_menu(user_email: str, profile_count: int, auth_method: str, view: s
             st.rerun()
 
 
-def _stage_extracted_scan(scan: ProductScan) -> None:
+def _next_saved_product_name(goods: list[StoredGood]) -> str:
+    numbers = [
+        int(match.group(1))
+        for item in goods
+        if (match := re.fullmatch(r"Saved Product (\d+)", item.name.strip(), re.IGNORECASE))
+    ]
+    return f"Saved Product {max(numbers, default=0) + 1}"
+
+
+def _stage_extracted_scan(scan: ProductScan, goods: list[StoredGood]) -> None:
     en, pt = scan.ingredients_text_en.strip(), scan.ingredients_text_pt.strip()
-    st.session_state["product_name_input"] = scan.product_name
+    st.session_state["product_name_input"] = scan.product_name.strip() or _next_saved_product_name(goods)
     st.session_state["product_code_input"] = scan.product_code
     st.session_state["ingredients_input"] = en or pt
     st.session_state["contains_input"] = scan.contains_text_en.strip() or scan.contains_text_pt.strip()
@@ -224,7 +231,51 @@ def _stage_extracted_scan(scan: ProductScan) -> None:
         "English was selected when available; Portuguese is used only when English was not found. "
         "Review the extracted text."
     )
+    st.session_state["scan_review_mode"] = "photo"
+    st.session_state["scan_review_open"] = True
     st.session_state.pop("label_data", None)
+
+
+def _clear_selected_scan() -> None:
+    for key in (
+        "selected_scan_id",
+        "label_data",
+        "product_name_input",
+        "product_code_input",
+        "ingredients_input",
+        "contains_input",
+        "may_contain_input",
+        "label_review_confirmed",
+        "scan_uncertain_fields",
+        "scan_status",
+        "active_label_source",
+    ):
+        st.session_state.pop(key, None)
+
+
+def _stage_saved_good(good: StoredGood) -> None:
+    st.session_state["selected_scan_id"] = good.good_id
+    st.session_state["product_name_input"] = good.name
+    st.session_state["product_code_input"] = good.product_code
+    st.session_state["ingredients_input"] = good.ingredients_text
+    st.session_state["contains_input"] = good.contains_text
+    st.session_state["may_contain_input"] = good.may_contain_text
+    st.session_state["label_language"] = good.language
+    st.session_state["label_review_confirmed"] = True
+    st.session_state["scan_uncertain_fields"] = []
+    st.session_state["active_label_source"] = "saved scan"
+    label_language = cast(
+        LabelLanguage, good.language if good.language in {"en", "pt"} else "unknown"
+    )
+    st.session_state["label_data"] = LabelExtraction(
+        language=label_language,
+        ingredients_text=good.ingredients_text or None,
+        contains_text=good.contains_text or None,
+        may_contain_text=good.may_contain_text or None,
+        uncertain_fields=[],
+        is_complete=bool(good.ingredients_text.strip()),
+        human_reviewed=True,
+    ).model_dump(mode="json")
 
 
 def render_app(user_key: str, user_email: str, auth_method: str) -> None:
@@ -252,20 +303,46 @@ def render_app(user_key: str, user_email: str, auth_method: str) -> None:
             "active_label_source", "pending_allergen_additions", "messages",
             "pending_profile_change", "pending_scan_image_bytes", "pending_chat_text",
             "conversation_interaction_id",
+            "scan_review_open", "scan_review_mode", "selected_scan_id",
         ):
             st.session_state.pop(key, None)
     st.session_state["active_auth_method"] = auth_method
     st.session_state["active_user_key"] = user_key
     st.session_state["_profiles_cache"] = profiles
     st.session_state["previous_goods_by_id"] = {item.good_id: item for item in goods}
+    if saved_notice := st.session_state.pop("scan_review_status", None):
+        st.toast(saved_notice, icon=":material/check_circle:")
     profile_ids = {item.profile_id for item in profiles}
     active_id = st.session_state.get("active_profile_id") or saved_active_id
     if active_id not in profile_ids:
         active_id = profiles[0].profile_id if profiles else None
     st.session_state["active_profile_id"] = active_id
+    good_ids = {item.good_id for item in goods}
+    if st.session_state.get("selected_scan_id") not in good_ids:
+        st.session_state.pop("selected_scan_id", None)
     active = next((item for item in profiles if item.profile_id == active_id), None)
     selected = list(active.allergens.selected_allergens) if active else []
     pending_chat_text = st.session_state.pop("pending_chat_text", None)
+    pending_scan = st.session_state.pop("pending_scan_image_bytes", None)
+    if pending_scan:
+        scan_context = ToolContext(
+            active_profile=AllergenProfile(selected_allergens=selected),
+            profiles=profiles,
+            active_profile_id=active_id,
+            pending_image_bytes=pending_scan,
+            saved_goods=goods,
+        )
+        scan_turn = ask(
+            t("Please read this label and tell me what you found."),
+            scan_context.active_profile,
+            None,
+            language=current_language(),
+            context=scan_context,
+        )
+        if scan_context.extracted_scan is not None:
+            _stage_extracted_scan(scan_context.extracted_scan, goods)
+        else:
+            st.session_state["scan_status"] = scan_turn.answer
 
     def persist(updated: list[StoredAllergyProfile], new_active: str | None) -> None:
         if auth_method == "guest":
@@ -349,10 +426,69 @@ def render_app(user_key: str, user_email: str, auth_method: str) -> None:
                 else:
                     assert store is not None
                     store.delete_scanned_good(user_key, good_id)
+                if st.session_state.get("selected_scan_id") == good_id:
+                    st.session_state.pop("selected_scan_id", None)
+                    st.session_state.pop("label_data", None)
                 st.rerun()
         with no:
             if st.button(t("No, keep it"), key=f"no_history_{good_id}", width="stretch"):
                 st.rerun()
+
+    def _render_scan_review_dialog(review_mode: str, *, show_heading: bool = True) -> None:
+        title = "Enter label manually" if review_mode == "manual" else "Review scanned product"
+        if show_heading:
+            st.markdown(f"### :material/document_scanner: {t(title)}")
+        st.caption(
+            t(
+                "Review the extracted text carefully. SafeBite will save this product to your "
+                "scanning history when you confirm it. You can delete it later from history."
+            )
+        )
+        if st.session_state.get("scan_uncertain_fields"):
+            st.warning(t("Some extracted text may be unclear. Review and correct it before use."))
+        with st.form("scan_review_form", border=False):
+            st.text_input(t("Product name"), key="product_name_input")
+            st.caption(t("Rename this item to keep it organised and find it quickly later."))
+            st.text_area(
+                t("Ingredients"),
+                key="ingredients_input",
+                height=115 if review_mode == "manual" else 170,
+            )
+            st.text_input(t("Contains"), key="contains_input")
+            st.text_input(t("May contain"), key="may_contain_input")
+            reviewed = st.checkbox(
+                t("I reviewed the full package label and checked this text."),
+                key="label_review_confirmed",
+            )
+            save = st.form_submit_button(
+                t("Save reviewed product"), type="primary", width="stretch"
+            )
+        if save:
+            if not reviewed:
+                st.error(t("Confirm that you reviewed the complete package label first."))
+            elif not st.session_state.get("ingredients_input", "").strip():
+                st.error(t("Enter the full ingredient list before saving."))
+            else:
+                _save_current_label()
+                good_id = _store_good(auth_method, user_key, store, goods)
+                st.session_state["selected_scan_id"] = good_id
+                st.session_state["scan_review_open"] = False
+                st.session_state.pop("scan_status", None)
+                st.session_state.pop("scan_uncertain_fields", None)
+                st.session_state["scan_review_status"] = t(
+                    "Saved {product} to scanning history.",
+                    product=st.session_state.get("product_name_input", "Saved Product"),
+                )
+                st.rerun()
+
+    @st.dialog(t("Review scanned product"), width="large")
+    def scan_review_dialog() -> None:
+        _render_scan_review_dialog("photo")
+
+    @st.dialog(t("Enter label manually"), width="large")
+    def manual_label_dialog() -> None:
+        with st.container(key="manual_label_review"):
+            _render_scan_review_dialog("manual", show_heading=False)
 
     if view == "health":
         header(t("Health tools"))
@@ -597,21 +733,7 @@ def render_app(user_key: str, user_email: str, auth_method: str) -> None:
                     if good.contains_text: st.write(t("Contains:"), good.contains_text)
                     if good.may_contain_text: st.write(t("May contain:"), good.may_contain_text)
                 if st.button(t("Use this label"), key=f"use_history_{good.good_id}"):
-                    st.session_state["product_name_input"] = good.name
-                    st.session_state["product_code_input"] = good.product_code
-                    st.session_state["ingredients_input"] = good.ingredients_text
-                    st.session_state["contains_input"] = good.contains_text
-                    st.session_state["may_contain_input"] = good.may_contain_text
-                    st.session_state["label_language"] = good.language
-                    st.session_state["label_review_confirmed"] = False
-                    st.session_state["active_label_source"] = "previous scan"
-                    st.session_state["label_data"] = LabelExtraction(
-                        language=good.language,
-                        ingredients_text=good.ingredients_text or None,
-                        contains_text=good.contains_text or None,
-                        may_contain_text=good.may_contain_text or None,
-                        uncertain_fields=[], is_complete=True, human_reviewed=True,
-                    ).model_dump(mode="json")
+                    _stage_saved_good(good)
                     st.session_state["app_view"] = "home"
                     st.rerun()
                 if st.button(t("Delete"), key=f"delete_history_{good.good_id}"):
@@ -645,52 +767,6 @@ def render_app(user_key: str, user_email: str, auth_method: str) -> None:
                 st.session_state["app_view"] = "manage_profiles"
                 st.rerun()
 
-        st.divider()
-        with st.container(border=True):
-            st.markdown(f"**{t('Current label')}**")
-            label = st.session_state.get("label_data")
-            ingredients = (
-                LabelExtraction.model_validate(label).ingredients_text or ""
-                if label else st.session_state.get("ingredients_input", "").strip()
-            )
-            if ingredients:
-                st.caption(f"{st.session_state.get('product_name_input') or t('Scanned product')} · " + t("saved" if label else "awaiting review"))
-                st.write(ingredients[:210] + ("…" if len(ingredients) > 210 else ""))
-                with st.expander(t("Show full label and edit")):
-                    st.text_input(t("Product name"), key="product_name_input")
-                    st.text_input(t("Product code"), key="product_code_input")
-                    st.selectbox(t("Label language"), ["en", "pt", "unknown", "unsupported"], format_func=t, key="label_language")
-                    st.text_area(t("Ingredients"), key="ingredients_input", height=140)
-                    st.text_input(t("Contains"), key="contains_input")
-                    st.text_input(t("May contain"), key="may_contain_input")
-                    st.checkbox(t("I reviewed the full package label and checked this text."), key="label_review_confirmed")
-                    if st.button(t("Save reviewed label"), key="sidebar_save_label", type="primary"):
-                        _save_current_label()
-                        st.rerun()
-                if label and st.button(t("Save to scanning history"), key="sidebar_save_good"):
-                    if not st.session_state.get("label_review_confirmed"):
-                        st.warning(t("Review the label before saving it to history."))
-                    else:
-                        _store_good(auth_method, user_key, store, goods)
-                        st.rerun()
-            else:
-                st.caption(t("No label saved yet. Scan or attach a photo, or enter the label manually."))
-                if st.session_state.get("scan_status"):
-                    st.info(t_error(st.session_state["scan_status"]))
-                with st.expander(t("Enter label manually")), st.form("manual_label_form"):
-                        st.text_input(t("Product name"), key="product_name_input")
-                        st.text_input(t("Product code"), key="product_code_input")
-                        st.selectbox(t("Label language"), ["en", "pt", "unknown", "unsupported"], format_func=t, key="label_language")
-                        st.text_area(t("Ingredients"), key="ingredients_input", height=130)
-                        st.text_input(t("Contains"), key="contains_input")
-                        st.text_input(t("May contain"), key="may_contain_input")
-                        st.checkbox(t("I reviewed the full package label and checked this text."), key="label_review_confirmed")
-                        if st.form_submit_button(t("Save reviewed label"), type="primary"):
-                            _save_current_label()
-                            st.rerun()
-        if st.session_state.get("scan_uncertain_fields"):
-            st.warning(t("Some extracted text may be unclear. Review and correct it before use."))
-
     header(t("Check a food label"))
 
     for message in st.session_state.messages:
@@ -703,9 +779,34 @@ def render_app(user_key: str, user_email: str, auth_method: str) -> None:
         st.html(_SCROLL_TO_BOTTOM, unsafe_allow_javascript=True)
     # Chat bar pinned to the bottom of the page: camera button, then the chat input (+ attaches a
     # photo). The column sizes are overridden in styles.css so the camera column fits its button.
+    selected_good = next(
+        (item for item in goods if item.good_id == st.session_state.get("selected_scan_id")),
+        None,
+    )
     with st.bottom, st.container(key="chat_bar"):
-        camera_col, chat_col = st.columns(
-            [1, 20], gap="small", vertical_alignment="center", wrap=False
+        if selected_good:
+            with st.container(key="selected_scan_chip"):
+                chip_col, close_col = st.columns(
+                    [20, 1], gap="small", vertical_alignment="center"
+                )
+                with chip_col:
+                    st.html(
+                        '<div class="sb-scan-chip">'
+                        '<span class="sb-scan-chip__icon">&#128196;</span>'
+                        f'<span>{escape(selected_good.name)}</span>'
+                        '</div>'
+                    )
+                with close_col:
+                    if st.button(
+                        "",
+                        icon=":material/close:",
+                        key="unselect_current_scan",
+                        help=t("Remove this label from the chat"),
+                    ):
+                        _clear_selected_scan()
+                        st.rerun()
+        camera_col, manual_col, chat_col = st.columns(
+            [1, 1, 20], gap="small", vertical_alignment="center", wrap=False
         )
         with camera_col:
             if st.button(
@@ -718,6 +819,25 @@ def render_app(user_key: str, user_email: str, auth_method: str) -> None:
                     st.session_state.get("camera_generation", 0) + 1
                 )
                 _camera_dialog()
+        with manual_col:
+            if st.button(
+                "",
+                icon=":material/edit_note:",
+                key="manual_label_open",
+                help=t("Enter a label manually"),
+            ):
+                st.session_state["product_name_input"] = _next_saved_product_name(goods)
+                st.session_state["product_code_input"] = ""
+                st.session_state["ingredients_input"] = ""
+                st.session_state["contains_input"] = ""
+                st.session_state["may_contain_input"] = ""
+                st.session_state["label_language"] = "unknown"
+                st.session_state["label_review_confirmed"] = False
+                st.session_state["scan_uncertain_fields"] = []
+                st.session_state["active_label_source"] = "manual entry"
+                st.session_state["scan_review_mode"] = "manual"
+                st.session_state["scan_review_open"] = True
+                st.rerun()
         with chat_col:
             submission = st.chat_input(
                 t("Ask SafeBite to check this label"),
@@ -733,9 +853,6 @@ def render_app(user_key: str, user_email: str, auth_method: str) -> None:
             prompt = submission.text.strip() or pending_chat_text
             if attached_files:
                 st.session_state["pending_scan_image_bytes"] = attached_files[0].getvalue()
-                st.session_state["pending_chat_text"] = prompt or t(
-                    "Please read this label and tell me what you found."
-                )
                 st.rerun()
         else:
             prompt = str(submission).strip() or pending_chat_text
@@ -767,6 +884,8 @@ def render_app(user_key: str, user_email: str, auth_method: str) -> None:
                     profiles=profiles,
                     active_profile_id=active_id,
                     pending_image_bytes=st.session_state.get("pending_scan_image_bytes"),
+                    saved_goods=goods,
+                    selected_good_id=st.session_state.get("selected_scan_id"),
                 )
                 turn = ask(
                     prompt,
@@ -782,8 +901,15 @@ def render_app(user_key: str, user_email: str, auth_method: str) -> None:
                 if turn.interaction_id:
                     st.session_state["conversation_interaction_id"] = turn.interaction_id
                 if context.extracted_scan is not None:
-                    _stage_extracted_scan(context.extracted_scan)
+                    _stage_extracted_scan(context.extracted_scan, goods)
                     st.session_state.pop("pending_scan_image_bytes", None)
+                if context.selected_good_id:
+                    selected_saved_good = next(
+                        (item for item in goods if item.good_id == context.selected_good_id),
+                        None,
+                    )
+                    if selected_saved_good:
+                        _stage_saved_good(selected_saved_good)
                 if context.profiles != profiles or context.active_profile_id != active_id:
                     st.session_state.pop("conversation_interaction_id", None)
                     persist(context.profiles, context.active_profile_id)
@@ -857,6 +983,11 @@ def render_app(user_key: str, user_email: str, auth_method: str) -> None:
             if st.button(t("No, cancel"), key="cancel_agent_profile_change"):
                 st.session_state.pop("pending_profile_change", None)
                 st.rerun()
+    if st.session_state.get("scan_review_open"):
+        if st.session_state.get("scan_review_mode") == "manual":
+            manual_label_dialog()
+        else:
+            scan_review_dialog()
 
 
 def _save_current_label() -> None:
@@ -878,7 +1009,12 @@ def _save_current_label() -> None:
     st.session_state.pop("label_error", None)
 
 
-def _store_good(auth_method: str, user_key: str, store: MongoProfileStore | None, goods: list[StoredGood]) -> None:
+def _store_good(
+    auth_method: str,
+    user_key: str,
+    store: MongoProfileStore | None,
+    goods: list[StoredGood],
+) -> str:
     extraction = LabelExtraction.model_validate(st.session_state["label_data"])
     name = st.session_state.get("product_name_input", "").strip() or "Scanned product"
     code = st.session_state.get("product_code_input", "").strip()
@@ -893,10 +1029,11 @@ def _store_good(auth_method: str, user_key: str, store: MongoProfileStore | None
     }
     if auth_method == "guest":
         record = StoredGood(uuid4().hex, saved_at=datetime.now(UTC), **values)
-        st.session_state["guest_scanned_goods"] = [*goods, record]
+        st.session_state["guest_scanned_goods"] = [record, *goods]
+        return record.good_id
     else:
         assert store is not None
-        store.save_scanned_good(user_key, **values)
+        return store.save_scanned_good(user_key, **values)
 
 
 # Result card -------------------------------------------------------------------------------
